@@ -37,6 +37,8 @@ namespace ATAS.Indicators.Technical
 
 			public int LastBar { get; private set; }
 
+			public DateTime LastBarTime { get; private set; }
+
 			public decimal High { get; private set; }
 
 			public decimal Low { get; private set; }
@@ -49,14 +51,15 @@ namespace ATAS.Indicators.Technical
 
 			#region ctor
 
-			public SessionRange(SessionSettings settings, DateTime start, DateTime end, int bar, decimal high, decimal low)
+			public SessionRange(SessionSettings settings, DateTime start, DateTime end, int bar, IndicatorCandle candle, TimeSpan timeZone)
 			{
 				Settings = settings;
 				Start = start;
 				End = end;
 				FirstBar = LastBar = bar;
-				High = high;
-				Low = low;
+				LastBarTime = candle.Time.Add(timeZone);
+				High = candle.High;
+				Low = candle.Low;
 			}
 
 			#endregion
@@ -69,7 +72,10 @@ namespace ATAS.Indicators.Technical
 					return false;
 
 				if (bar > LastBar)
+				{
 					LastBar = bar;
+					LastBarTime = time;
+				}
 
 				if (high > High)
 					High = high;
@@ -537,18 +543,22 @@ namespace ATAS.Indicators.Technical
 			{
 				var lastVisibleBar = LastVisibleBarNumber + 1;
 				var firstVisibleBar = lastVisibleBar - VisibleBarsCount - 1;
+				var lastChartBar = CurrentBar - 1;
+				var barDuration = GetBarDuration();
 
 				foreach (var session in _sessionRanges)
 				{
 					if (session.FirstBar > lastVisibleBar)
 						continue;
 
-					if (session.LastBar < firstVisibleBar)
+					if (session.LastBar < firstVisibleBar && (session.LastBar != lastChartBar || barDuration == TimeSpan.Zero))
 						continue;
 
 					var settings = session.Settings;
 					var x = ChartInfo.GetXByBar(session.FirstBar);
-					var x2 = ChartInfo.GetXByBar(session.LastBar + 1);
+					var x2 = GetSessionEndX(session, lastChartBar, barDuration);
+					if (x2 < 0)
+						continue;
 
 					if (x2 > ChartArea.Width)
 						x2 = ChartArea.Width;
@@ -682,6 +692,42 @@ namespace ATAS.Indicators.Technical
 			return (start, end);
 		}
 
+		private TimeSpan GetBarDuration()
+		{
+			var chart = ChartInfo;
+			if (chart.ChartType == "Seconds" && int.TryParse(chart.TimeFrame, out var seconds) && seconds > 0)
+				return TimeSpan.FromSeconds(seconds);
+
+			return chart.ChartType == "TimeFrame" && !string.IsNullOrEmpty(chart.TimeFrame)
+				? chart.GetTimeFrameTypeChartPeriod()
+				: TimeSpan.Zero;
+		}
+
+		private int GetSessionEndX(SessionRange session, int lastChartBar, TimeSpan barDuration)
+		{
+			var remaining = session.End - session.LastBarTime;
+			if (barDuration <= TimeSpan.Zero || remaining <= TimeSpan.Zero)
+				return ChartInfo.GetXByBar(session.LastBar + 1);
+
+			// A session contained in one chart candle still highlights that candle in full.
+			if (session.Start >= session.LastBarTime && remaining <= barDuration)
+				return ChartInfo.GetXByBar(session.LastBar + 1);
+
+			// A gap in recorded history occupies no extra space on the chart.
+			if (session.LastBar != lastChartBar && remaining >= barDuration)
+				return ChartInfo.GetXByBar(session.LastBar + 1);
+
+			var wholeBars = (int)(remaining.Ticks / barDuration.Ticks);
+			var endBar = session.LastBar + wholeBars;
+			var x = ChartInfo.GetXByBar(endBar);
+			var fraction = remaining.Ticks % barDuration.Ticks;
+			if (fraction == 0)
+				return x;
+
+			var nextX = ChartInfo.GetXByBar(endBar + 1);
+			return x + (int)Math.Round((nextX - x) * ((double)fraction / barDuration.Ticks));
+		}
+
 		private string GetSessionDisplayName(SessionSettings settings)
 		{
 			return !string.IsNullOrWhiteSpace(settings.LabelText)
@@ -701,7 +747,7 @@ namespace ATAS.Indicators.Technical
 					return;
 
 				var startCandle = GetCandle(startBar);
-				currentSession = new SessionRange(settings, start, end, startBar, startCandle.High, startCandle.Low);
+				currentSession = new SessionRange(settings, start, end, startBar, startCandle, InstrumentInfo.TimeZoneOffset);
 				_currentSessions[settings] = currentSession;
 				_sessionRanges.Add(currentSession);
 				StartAlert(settings, currentSession, bar);
@@ -744,7 +790,7 @@ namespace ATAS.Indicators.Technical
 				return;
 
 			var newSessionCandle = GetCandle(newSessionBar);
-			_currentSessions[settings] = new SessionRange(settings, start, end, newSessionBar, newSessionCandle.High, newSessionCandle.Low);
+			_currentSessions[settings] = new SessionRange(settings, start, end, newSessionBar, newSessionCandle, InstrumentInfo.TimeZoneOffset);
 			_sessionRanges.Add(_currentSessions[settings]);
 		}
 
