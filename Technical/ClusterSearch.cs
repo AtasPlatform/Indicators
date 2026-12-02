@@ -21,7 +21,7 @@ using static DynamicLevels;
 [DisplayName("Cluster Search")]
 [Display(ResourceType = typeof(Strings), Description = nameof(Strings.ClusterSearchDescription))]
 [HelpLink("https://help.atas.net/support/solutions/articles/72000602240")]
-public partial class ClusterSearch : Indicator, IBidAskVolumeDependent
+public partial class ClusterSearch : Indicator, IBidAskVolumeDependent, ISessionTimeAnchorIndicator
 {
 	#region Readonly initialized fields
 
@@ -81,6 +81,7 @@ public partial class ClusterSearch : Indicator, IBidAskVolumeDependent
 	private CalcMode _type = CalcMode.Volume;
 	private bool _usePrevClose;
 	private bool _useTimeFilter;
+	private SessionTimeAnchors _timeAnchor;
 	private int _visualObjectsTransparency;
 	private ObjectType _visualType = ObjectType.Rectangle;
 
@@ -807,7 +808,7 @@ public partial class ClusterSearch : Indicator, IBidAskVolumeDependent
 
 		if (UseTimeFilter)
 		{
-			var time = candle.Time.Add(InstrumentInfo.TimeZoneOffset);
+			var time = InstrumentInfo.GetAnchoredTime(candle.Time, TimeAnchor);
 
 			if (TimeFrom < TimeTo)
 			{
@@ -1338,6 +1339,23 @@ public partial class ClusterSearch : Indicator, IBidAskVolumeDependent
 			RecalculateValues();
 		}
 	}
+
+	[Display(ResourceType = typeof(Strings), GroupName = nameof(Strings.TimeFiltration), Name = nameof(Strings.SessionTimeAnchor), Order = 525,
+		Description = nameof(Strings.SessionTimeAnchorDescription))]
+	[Tab(TabName = nameof(Strings.Data), TabOrder = 0, ResourceType = typeof(Strings))]
+	public SessionTimeAnchors TimeAnchor
+	{
+		get => _timeAnchor;
+		set
+		{
+			_timeAnchor = value;
+
+			if (_useTimeFilter)
+				RecalculateValues();
+		}
+	}
+
+	SessionTimeAnchors? ISessionTimeAnchorIndicator.TimeAnchor => UseTimeFilter ? TimeAnchor : null;
 
 	#endregion
 

@@ -247,7 +247,7 @@ public class RolloverDates : Indicator
 
 	    if (ToDrawTimeLabel(bar, x))
 	    {
-		    var time = item.Date.Add(InstrumentInfo?.TimeZoneOffset ?? TimeSpan.Zero);
+		    var time = InstrumentInfo?.ToChartTime(item.Date) ?? item.Date;
 		    text = $"{item.Code} ({time:dd.MM.yyyy HH:mm})";
 	    }
 	    else

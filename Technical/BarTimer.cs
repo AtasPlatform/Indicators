@@ -374,7 +374,7 @@ namespace ATAS.Indicators.Technical
 
 			if (!isBarTimerMode)
 			{
-				var time = MarketTime.AddHours(_customOffset + CustomTimeZone).Add(InstrumentInfo.TimeZoneOffset);
+				var time = InstrumentInfo.ToChartTime(MarketTime).AddHours(_customOffset + CustomTimeZone);
 
 				renderText = time.ToString(
 					format != ""

@@ -159,7 +159,7 @@ public class VerticalGrid : Indicator
 					continue;
 
 				var x = ChartInfo.GetXByBar(bar, false);
-				var timeStr = ToTimeString(GetCandle(bar).Time.Add(InstrumentInfo.TimeZoneOffset));
+				var timeStr = ToTimeString(InstrumentInfo.ToChartTime(GetCandle(bar).Time));
 
 				var strSize = g.MeasureString(timeStr, _font);
 
