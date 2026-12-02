@@ -3,6 +3,7 @@ namespace ATAS.Indicators.Technical;
 using System;
 using System.ComponentModel;
 using System.ComponentModel.DataAnnotations;
+using System.Runtime.Serialization;
 using ATAS.Indicators.Drawing;
 using Newtonsoft.Json;
 using OFT.Attributes;
@@ -325,7 +326,6 @@ public class CumulativeDelta : Indicator, IBidAskVolumeDependent
 	    ChangeSizeFilter = new VolumeFilter(false) { Enabled = true };
 
 	    Panel = IndicatorDataProvider.NewPanel;
-	    DenyToChangePanel = true;
         var series = (ValueDataSeries)DataSeries[0];
         series.VisualType = VisualMode.Hide;
 
@@ -341,9 +341,6 @@ public class CumulativeDelta : Indicator, IBidAskVolumeDependent
 
         DataSeries[0] = _lineHistSeries;
         DataSeries.Add(_candleSeries);
-
-        Panel = IndicatorDataProvider.NewPanel;
-        DenyToChangePanel = true;
 
         SetFiltersEnabled();
 
@@ -535,6 +532,14 @@ public class CumulativeDelta : Indicator, IBidAskVolumeDependent
     #endregion
 
     #region Private methods
+
+    // PLAT-4937: charts and templates saved while the panel was fixed hold DenyToChangePanel = true,
+    // which would keep the panel setting hidden for them
+    [OnDeserialized]
+    private void OnDeserialized(StreamingContext context)
+    {
+        DenyToChangePanel = false;
+    }
 
     private void OnFilterChanged(string property)
     {
