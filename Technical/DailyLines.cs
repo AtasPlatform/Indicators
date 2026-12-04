@@ -20,7 +20,7 @@ using Color = System.Drawing.Color;
 [DisplayName("Daily Lines")]
 [Display(ResourceType = typeof(Strings), Description = nameof(Strings.DailyLinesDescription))]
 [HelpLink("https://help.atas.net/support/solutions/articles/72000602284")]
-public class DailyLines : Indicator, ISessionTimeAnchorIndicator
+public class DailyLines : Indicator
 {
 	#region Nested types
 
@@ -196,7 +196,7 @@ public class DailyLines : Indicator, ISessionTimeAnchorIndicator
         set
         {
             _customSession = value;
-            FilterStartTime.Enabled = FilterEndTime.Enabled = TimeAnchorFilter.Enabled = _customSession;
+            FilterStartTime.Enabled = FilterEndTime.Enabled = _customSession;
             RecalculateValues();
         }
     }
@@ -224,12 +224,6 @@ public class DailyLines : Indicator, ISessionTimeAnchorIndicator
         get => FilterEndTime.Value;
         set => FilterEndTime.Value = value;
     }
-
-    [Display(ResourceType = typeof(Strings), Name = nameof(Strings.SessionTimeAnchor), GroupName = nameof(Strings.Filters),
-        Description = nameof(Strings.SessionTimeAnchorDescription), Order = 121)]
-    public FilterEnum<SessionTimeAnchors> TimeAnchorFilter { get; set; } = new(false);
-
-    SessionTimeAnchors? ISessionTimeAnchorIndicator.TimeAnchor => CustomSession ? TimeAnchorFilter?.Value : null;
 
     #endregion
 
@@ -369,14 +363,6 @@ public class DailyLines : Indicator, ISessionTimeAnchorIndicator
 
 		FilterStartTime.PropertyChanged += OnFilterPropertyChanged;
 		FilterEndTime.PropertyChanged += OnFilterPropertyChanged;
-		TimeAnchorFilter.PropertyChanged += (_, e) =>
-		{
-			if (e.PropertyName == nameof(FilterEnum<SessionTimeAnchors>.Value) && _customSession)
-			{
-				RecalculateValues();
-				RedrawChart();
-			}
-		};
 		TextSize.PropertyChanged += OnFilterPropertyChanged;
 
 		TextSize.Enabled = ShowText;
@@ -472,8 +458,8 @@ public class DailyLines : Indicator, ISessionTimeAnchorIndicator
 
 		var candle = GetCandle(bar);
 
-		var startTime = InstrumentInfo.GetAnchoredTime(candle.Time, TimeAnchorFilter.Value).TimeOfDay;
-		var endTime = InstrumentInfo.GetAnchoredTime(candle.LastTime, TimeAnchorFilter.Value).TimeOfDay;
+		var startTime = candle.Time.Add(InstrumentInfo.TimeZoneOffset).TimeOfDay;
+		var endTime = candle.LastTime.Add(InstrumentInfo.TimeZoneOffset).TimeOfDay;
 
 		// Phase 2: Check if custom session start time falls within this bar
 		bool isNewCustomSession;
@@ -501,8 +487,8 @@ public class DailyLines : Indicator, ISessionTimeAnchorIndicator
 			{
 				// Check if custom start time falls in the gap between previous bar and current bar
 				var prevCandle = GetCandle(bar - 1);
-				startTime = InstrumentInfo.GetAnchoredTime(prevCandle.LastTime, TimeAnchorFilter.Value).TimeOfDay;
-				endTime = InstrumentInfo.GetAnchoredTime(candle.Time, TimeAnchorFilter.Value).TimeOfDay;
+				startTime = prevCandle.LastTime.Add(InstrumentInfo.TimeZoneOffset).TimeOfDay;
+				endTime = candle.Time.Add(InstrumentInfo.TimeZoneOffset).TimeOfDay;
 
 				if (startTime <= endTime)
 					isNewCustomSession = FilterStartTime.Value >= startTime && FilterStartTime.Value <= endTime;
@@ -623,8 +609,8 @@ public class DailyLines : Indicator, ISessionTimeAnchorIndicator
 		var sessionStart = FilterStartTime.Value;
 		var sessionEnd = FilterEndTime.Value;
 
-		var startTime = InstrumentInfo.GetAnchoredTime(candle.Time, TimeAnchorFilter.Value).TimeOfDay;
-		var endTime = InstrumentInfo.GetAnchoredTime(candle.LastTime, TimeAnchorFilter.Value).TimeOfDay;
+		var startTime = candle.Time.Add(InstrumentInfo.TimeZoneOffset).TimeOfDay;
+		var endTime = candle.LastTime.Add(InstrumentInfo.TimeZoneOffset).TimeOfDay;
 
 		if (sessionStart < sessionEnd)
 		{

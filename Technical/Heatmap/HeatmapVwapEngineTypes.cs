@@ -23,24 +23,18 @@ internal readonly record struct HeatmapVwapBar(
 /// <summary>
 /// The trading calendar the engine asks for period boundaries. Same semantics and time base as
 /// <c>IIndicatorDataProvider.IsNewSession/IsNewWeek/IsNewMonth/GetCustomStartTime</c>, which the chart indicator calls with
-/// the begin times of the previous and the current candle, and <c>InstrumentInfo.ToChartTime</c>.
+/// the begin times of the previous and the current candle, and <c>InstrumentInfo.TimeZoneOffset</c>.
 /// </summary>
 internal interface IHeatmapVwapCalendar
 {
 	#region Properties
 
-	/// <summary>The instrument time zone offset in effect now.</summary>
+	/// <summary>The instrument time zone offset applied to custom session times.</summary>
 	TimeSpan TimeZoneOffset { get; }
 
 	#endregion
 
 	#region Public methods
-
-	/// <summary>
-	/// Converts a bar time to the instrument's display time, in which custom session times are matched
-	/// (the chart VWAP's default "chart time" anchor). Per date when the user picked a time zone.
-	/// </summary>
-	DateTime ToChartTime(DateTime time) => time.Add(TimeZoneOffset);
 
 	bool IsNewSession(DateTime prevTime, DateTime newTime);
 

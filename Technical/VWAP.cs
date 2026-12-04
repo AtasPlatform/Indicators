@@ -1,6 +1,5 @@
 namespace ATAS.Indicators.Technical;
 
-using ATAS.Indicators.Technical.Extensions;
 using OFT.Attributes;
 using OFT.Localization;
 using System;
@@ -11,7 +10,7 @@ using System.ComponentModel.DataAnnotations;
 [Category(IndicatorCategories.VolumeOrderFlow)]
 [Display(ResourceType = typeof(Strings), Description = nameof(Strings.VWAPDescription))]
 [HelpLink("https://help.atas.net/support/solutions/articles/72000602503")]
-public class VWAP : Indicator, IBidAskVolumeDependent, ISessionTimeAnchorIndicator
+public class VWAP : Indicator, IBidAskVolumeDependent
 {
     #region Nested types
 
@@ -229,7 +228,6 @@ public class VWAP : Indicator, IBidAskVolumeDependent, ISessionTimeAnchorIndicat
     private bool _vWAPOnly = true;
     private FilterTimeSpan _customSessionStartFilter;
     private FilterTimeSpan _customSessionEndFilter;
-    private FilterEnum<SessionTimeAnchors> _timeAnchorFilter;
 
     #endregion
 
@@ -348,7 +346,7 @@ public class VWAP : Indicator, IBidAskVolumeDependent, ISessionTimeAnchorIndicat
         set
         {
             _periodType = value;
-            CustomSessionStartFilter.Enabled = CustomSessionEndFilter.Enabled = TimeAnchorFilter.Enabled = value == VWAPPeriodType.Custom;
+            CustomSessionStartFilter.Enabled = CustomSessionEndFilter.Enabled = value == VWAPPeriodType.Custom;
             RecalculateValues();
         }
     }
@@ -458,20 +456,6 @@ public class VWAP : Indicator, IBidAskVolumeDependent, ISessionTimeAnchorIndicat
         set => _customSessionEndFilter.Value = value;
     }
 
-    [Display(ResourceType = typeof(Strings), Name = nameof(Strings.SessionTimeAnchor), GroupName = nameof(Strings.Settings), Description = nameof(Strings.SessionTimeAnchorDescription), Order = 85)]
-    [Tab(TabName = nameof(Strings.Data), TabOrder = 0, ResourceType = typeof(Strings))]
-    public FilterEnum<SessionTimeAnchors> TimeAnchorFilter
-    {
-        get => _timeAnchorFilter;
-        set => SetTrackedProperty(ref _timeAnchorFilter, value, propName =>
-        {
-            if (propName == nameof(FilterEnum<SessionTimeAnchors>.Value))
-                RecalculateValues();
-        });
-    }
-
-    SessionTimeAnchors? ISessionTimeAnchorIndicator.TimeAnchor => _timeAnchorFilter is { Enabled: true } filter ? filter.Value : null;
-
     [Display(ResourceType = typeof(Strings), GroupName = nameof(Strings.Calculation), Name = nameof(Strings.DaysLookBack), Order = int.MaxValue, Description = nameof(Strings.DaysLookBackDescription))]
     [Tab(TabName = nameof(Strings.Data), TabOrder = 0, ResourceType = typeof(Strings))]
     [Range(0, 1000)]
@@ -557,8 +541,7 @@ public class VWAP : Indicator, IBidAskVolumeDependent, ISessionTimeAnchorIndicat
 
         CustomSessionStartFilter = new FilterTimeSpan(false);
         CustomSessionEndFilter = new FilterTimeSpan(false) { Value = new TimeSpan(23, 59, 59) };
-        TimeAnchorFilter = new FilterEnum<SessionTimeAnchors>(false);
-        CustomSessionStartFilter.Enabled = CustomSessionEndFilter.Enabled = TimeAnchorFilter.Enabled = _periodType == VWAPPeriodType.Custom;
+        CustomSessionStartFilter.Enabled = CustomSessionEndFilter.Enabled = _periodType == VWAPPeriodType.Custom;
 
         ResetOnSessionFilter.PropertyChanged += ResetOnSessionFilter_PropertyChanged;
     }
@@ -986,21 +969,28 @@ public class VWAP : Indicator, IBidAskVolumeDependent, ISessionTimeAnchorIndicat
     private bool IsNewCustomSession(int bar)
     {
         var currentBar = GetCandle(bar);
-        var anchor = TimeAnchorFilter.Value;
+        var offset = InstrumentInfo.TimeZoneOffset;
+        var endTime = currentBar.LastTime.Add(offset);
+        var sessionStart = endTime.Date.Add(_customSessionStartFilter.Value);
 
-        DateTime? prevEndTime = bar > 0 ? InstrumentInfo.GetAnchoredTime(GetCandle(bar - 1).LastTime, anchor) : null;
-        var startTime = InstrumentInfo.GetAnchoredTime(currentBar.Time, anchor);
-        var endTime = InstrumentInfo.GetAnchoredTime(currentBar.LastTime, anchor);
+        if (sessionStart > endTime)
+            sessionStart = sessionStart.AddDays(-1);
 
-        return CustomSessionExtensions.IsSessionStartCrossed(prevEndTime, startTime, endTime, _customSessionStartFilter.Value);
+        // The first loaded candle must contain the boundary to be a complete period.
+        // Later candles reset when the boundary was crossed, including data gaps.
+        if (bar == 0)
+            return currentBar.Time.Add(offset) <= sessionStart;
+
+        // A boundary already reached by the previous candle belongs to that candle.
+        return GetCandle(bar - 1).LastTime.Add(offset) < sessionStart;
     }
 
     private bool InsideSession(int bar)
     {
         var currentBar = GetCandle(bar);
 
-        var startTime = InstrumentInfo.GetAnchoredTime(currentBar.Time, TimeAnchorFilter.Value);
-        var endTime = InstrumentInfo.GetAnchoredTime(currentBar.LastTime, TimeAnchorFilter.Value);
+        var startTime = currentBar.Time.Add(InstrumentInfo.TimeZoneOffset);
+        var endTime = currentBar.LastTime.Add(InstrumentInfo.TimeZoneOffset);
 
         var customSessionStart = _customSessionStartFilter.Value;
         var customSessionEnd = _customSessionEndFilter.Value;
