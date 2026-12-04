@@ -17,7 +17,7 @@ using OFT.Rendering.Settings;
 [Category(IndicatorCategories.VolumeOrderFlow)]
 [Display(ResourceType = typeof(Strings), Description = nameof(Strings.InitialBalanceIndDescription))]
 [HelpLink("https://help.atas.net/support/solutions/articles/72000602294")]
-public class InitialBalance : Indicator, ISessionTimeAnchorIndicator
+public class InitialBalance : Indicator
 {
 	#region Nested types
 
@@ -173,7 +173,6 @@ public class InitialBalance : Indicator, ISessionTimeAnchorIndicator
 	private int _borderWidth = 1;
 	private bool _calculate;
 	private bool _customSessionStart;
-	private SessionTimeAnchors _timeAnchor;
 	private int _days = 20;
     private bool _drawText = true;
 	private TimeSpan _endDate;
@@ -309,20 +308,6 @@ public class InitialBalance : Indicator, ISessionTimeAnchorIndicator
 			RecalculateValues();
 		}
 	}
-
-	[Display(ResourceType = typeof(Strings), Name = nameof(Strings.SessionTimeAnchor),
-		GroupName = nameof(Strings.SessionTime), Description = nameof(Strings.SessionTimeAnchorDescription), Order = 27)]
-	public SessionTimeAnchors TimeAnchor
-	{
-		get => _timeAnchor;
-		set
-		{
-			_timeAnchor = value;
-			RecalculateValues();
-		}
-	}
-
-	SessionTimeAnchors? ISessionTimeAnchorIndicator.TimeAnchor => CustomSessionStart ? TimeAnchor : null;
 
     [Parameter]
     [Display(ResourceType = typeof(Strings), Name = nameof(Strings.Period),
@@ -572,8 +557,8 @@ public class InitialBalance : Indicator, ISessionTimeAnchorIndicator
 		_initialized = true;
 		var candle = GetCandle(bar);
 
-		var time = InstrumentInfo.GetAnchoredTime(candle.Time, TimeAnchor).TimeOfDay;
-		var lastTime = InstrumentInfo.GetAnchoredTime(candle.LastTime, TimeAnchor).TimeOfDay;
+		var time = candle.Time.Add(InstrumentInfo.TimeZoneOffset).TimeOfDay;
+		var lastTime = candle.LastTime.Add(InstrumentInfo.TimeZoneOffset).TimeOfDay;
 		
         if (CustomSessionStart)
 		{
@@ -600,7 +585,7 @@ public class InitialBalance : Indicator, ISessionTimeAnchorIndicator
 			}
 		}
 
-        var candleFullDateTime = InstrumentInfo.GetAnchoredTime(candle.Time, TimeAnchor);
+        var candleFullDateTime = candle.Time.Add(InstrumentInfo.TimeZoneOffset);
 		var isStart = false;
 		var isEnd = false;
 
@@ -736,7 +721,7 @@ public class InitialBalance : Indicator, ISessionTimeAnchorIndicator
 
     private DateTime GetPrevDateTime(int bar)
     {
-		return InstrumentInfo.GetAnchoredTime(GetCandle(bar - 1).Time, TimeAnchor);
+		return GetCandle(bar - 1).Time.Add(InstrumentInfo.TimeZoneOffset);
     }
 
 	protected override void OnDispose()

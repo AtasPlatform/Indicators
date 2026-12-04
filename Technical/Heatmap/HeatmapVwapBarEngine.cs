@@ -521,7 +521,8 @@ internal sealed class HeatmapVwapBarEngine
 	private bool IsNewCustomSession(int bar)
 	{
 		var currentBar = _bars[bar];
-		var endTime = _calendar.ToChartTime(currentBar.LastTime);
+		var offset = _calendar.TimeZoneOffset;
+		var endTime = currentBar.LastTime.Add(offset);
 		var sessionStart = endTime.Date.Add(_settings.CustomSessionStart);
 
 		if (sessionStart > endTime)
@@ -530,18 +531,20 @@ internal sealed class HeatmapVwapBarEngine
 		// The first loaded candle must contain the boundary to be a complete period.
 		// Later candles reset when the boundary was crossed, including data gaps.
 		if (bar == 0)
-			return _calendar.ToChartTime(currentBar.Time) <= sessionStart;
+			return currentBar.Time.Add(offset) <= sessionStart;
 
 		// A boundary already reached by the previous candle belongs to that candle.
-		return _calendar.ToChartTime(_bars[bar - 1].LastTime) < sessionStart;
+		return _bars[bar - 1].LastTime.Add(offset) < sessionStart;
 	}
 
 	// VWAP.InsideSession.
 	private bool InsideSession(int bar)
 	{
 		var currentBar = _bars[bar];
-		var startTime = _calendar.ToChartTime(currentBar.Time);
-		var endTime = _calendar.ToChartTime(currentBar.LastTime);
+		var offset = _calendar.TimeZoneOffset;
+
+		var startTime = currentBar.Time.Add(offset);
+		var endTime = currentBar.LastTime.Add(offset);
 
 		var customSessionStart = _settings.CustomSessionStart;
 		var customSessionEnd = _settings.CustomSessionEnd;

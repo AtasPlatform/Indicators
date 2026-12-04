@@ -841,7 +841,7 @@ public class TapePattern : Indicator
 
 	private void ProcessTickTrade(MarketDataArg trade)
 	{
-		ProcessTick(InstrumentInfo.ToChartTime(trade.Time), trade.Price, trade.Volume, trade.Direction, CurrentBar - 1);
+		ProcessTick(trade.Time.Add(InstrumentInfo.TimeZoneOffset), trade.Price, trade.Volume, trade.Direction, CurrentBar - 1);
 	}
 
     private void SeriesUpdate(int bar)
@@ -1098,7 +1098,7 @@ public class TapePattern : Indicator
 				else
 				{
 					foreach (var tick in trade.Ticks)
-						ProcessTick(InstrumentInfo.ToChartTime(tick.Time), tick.Price, tick.Volume, tick.Direction, i);
+						ProcessTick(tick.Time.Add(InstrumentInfo.TimeZoneOffset), tick.Price, tick.Volume, tick.Direction, i);
 				}
 
 				break;
@@ -1114,7 +1114,7 @@ public class TapePattern : Indicator
 
     private void ProcessCumulativeTickExtended(CumTradeExtended cumTradeExt, int bar, bool isUpdate)
     {
-        var time = InstrumentInfo.ToChartTime(cumTradeExt.FirstTime);
+        var time = cumTradeExt.FirstTime.Add(InstrumentInfo.TimeZoneOffset);
         var direction = cumTradeExt.Direction;
         var price = cumTradeExt.FirstPrice;
 

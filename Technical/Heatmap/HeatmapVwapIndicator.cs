@@ -69,8 +69,6 @@ public sealed class HeatmapVwapIndicator
 
 		#region Public methods
 
-		public DateTime ToChartTime(DateTime time) => _calendar.ToChartTime(time);
-
 		public bool IsNewSession(DateTime prevTime, DateTime newTime) => _calendar.IsNewSession(prevTime, newTime);
 
 		public bool IsNewWeek(DateTime prevTime, DateTime newTime) => _calendar.IsNewWeek(prevTime, newTime);
@@ -212,7 +210,7 @@ public sealed class HeatmapVwapIndicator
 
 	private HeatmapVwapBarEngine? _engine;
 	private IHeatmapTradingCalendar? _engineCalendar;
-	private (TimeSpan Now, TimeSpan Winter, TimeSpan Summer) _engineTimeZone;
+	private TimeSpan _engineTimeZoneOffset;
 
 	// How many bars of the engine are published; the last published bar is the only one whose points
 	// may be replaced in place. See Publish.
@@ -439,16 +437,14 @@ public sealed class HeatmapVwapIndicator
 
 		var settings = Settings.ToEngineSettings();
 
-		// The custom session converts the time of every bar to the instrument's display time: a changed time zone
-		// invalidates every bar.
-		var timeZone = GetTimeZoneSignature(calendar);
-		var offsetChanged = settings.Period == VWAP.VWAPPeriodType.Custom && timeZone != _engineTimeZone;
+		// The custom session reads the time zone offset bar by bar: a changed offset invalidates every bar.
+		var offsetChanged = settings.Period == VWAP.VWAPPeriodType.Custom && calendar.TimeZoneOffset != _engineTimeZoneOffset;
 
 		if (_engine is null || !ReferenceEquals(calendar, _engineCalendar) || offsetChanged || _engine.Settings != settings)
 		{
 			_engine = new HeatmapVwapBarEngine(settings, new CalendarAdapter(calendar));
 			_engineCalendar = calendar;
-			_engineTimeZone = timeZone;
+			_engineTimeZoneOffset = calendar.TimeZoneOffset;
 			_stylesDirty = true;
 			rebuilt = true;
 		}
@@ -714,17 +710,6 @@ public sealed class HeatmapVwapIndicator
 	#endregion
 
 	#region Private static methods
-
-	// The offset in effect now plus the offsets in the middle of this winter and this summer: tells apart two
-	// time zones that agree today but differ in daylight saving time.
-	private static (TimeSpan Now, TimeSpan Winter, TimeSpan Summer) GetTimeZoneSignature(IHeatmapTradingCalendar calendar)
-	{
-		var year = DateTime.UtcNow.Year;
-		var winter = new DateTime(year, 1, 15, 12, 0, 0);
-		var summer = new DateTime(year, 7, 15, 12, 0, 0);
-
-		return (calendar.TimeZoneOffset, calendar.ToChartTime(winter) - winter, calendar.ToChartTime(summer) - summer);
-	}
 
 	private static CandleSeriesRequest CreateRequest(HeatmapVwapSettings settings)
 	{

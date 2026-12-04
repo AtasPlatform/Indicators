@@ -245,23 +245,3 @@ override ATAS.Indicators.Technical.TapePattern.OnValuationChanged() -> void
 override ATAS.Indicators.Technical.UnfinishedAuctionMod.OnValuationChanged() -> void
 override ATAS.Indicators.Technical.Volume.OnValuationChanged() -> void
 override ATAS.Indicators.Technical.Zigzag.OnRender(OFT.Rendering.Context.RenderContext! context, ATAS.Indicators.DrawingLayouts layout) -> void
-ATAS.Indicators.Technical.BarVolumeFilter.TimeAnchor.get -> ATAS.Indicators.SessionTimeAnchors
-ATAS.Indicators.Technical.BarVolumeFilter.TimeAnchor.set -> void
-ATAS.Indicators.Technical.ClusterSearch.TimeAnchor.get -> ATAS.Indicators.SessionTimeAnchors
-ATAS.Indicators.Technical.ClusterSearch.TimeAnchor.set -> void
-ATAS.Indicators.Technical.CumulativeDelta.TimeAnchor.get -> ATAS.Indicators.SessionTimeAnchors
-ATAS.Indicators.Technical.CumulativeDelta.TimeAnchor.set -> void
-ATAS.Indicators.Technical.InitialBalance.TimeAnchor.get -> ATAS.Indicators.SessionTimeAnchors
-ATAS.Indicators.Technical.InitialBalance.TimeAnchor.set -> void
-ATAS.Indicators.Technical.Pivots.TimeAnchor.get -> ATAS.Indicators.SessionTimeAnchors
-ATAS.Indicators.Technical.Pivots.TimeAnchor.set -> void
-ATAS.Indicators.Technical.SessionColor.TimeAnchor.get -> ATAS.Indicators.SessionTimeAnchors
-ATAS.Indicators.Technical.SessionColor.TimeAnchor.set -> void
-ATAS.Indicators.Technical.ClusterStatistic.TimeAnchorFilter.get -> ATAS.Indicators.FilterEnum<ATAS.Indicators.SessionTimeAnchors>!
-ATAS.Indicators.Technical.ClusterStatistic.TimeAnchorFilter.set -> void
-ATAS.Indicators.Technical.DailyLines.TimeAnchorFilter.get -> ATAS.Indicators.FilterEnum<ATAS.Indicators.SessionTimeAnchors>!
-ATAS.Indicators.Technical.DailyLines.TimeAnchorFilter.set -> void
-ATAS.Indicators.Technical.OpenLine.TimeAnchorFilter.get -> ATAS.Indicators.FilterEnum<ATAS.Indicators.SessionTimeAnchors>!
-ATAS.Indicators.Technical.OpenLine.TimeAnchorFilter.set -> void
-ATAS.Indicators.Technical.VWAP.TimeAnchorFilter.get -> ATAS.Indicators.FilterEnum<ATAS.Indicators.SessionTimeAnchors>!
-ATAS.Indicators.Technical.VWAP.TimeAnchorFilter.set -> void

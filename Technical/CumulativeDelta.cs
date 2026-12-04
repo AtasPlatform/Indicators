@@ -1,6 +1,5 @@
 namespace ATAS.Indicators.Technical;
 
-using ATAS.Indicators.Technical.Extensions;
 using System;
 using System.ComponentModel;
 using System.ComponentModel.DataAnnotations;
@@ -18,7 +17,7 @@ using Color = System.Drawing.Color;
 [Category(IndicatorCategories.VolumeOrderFlow)]
 [Display(ResourceType = typeof(Strings), Description = nameof(Strings.CumulativeDeltaDescription))]
 [HelpLink("https://help.atas.net/support/solutions/articles/72000602360-cumulative-volume-delta")]
-public class CumulativeDelta : Indicator, IBidAskVolumeDependent, ISessionTimeAnchorIndicator
+public class CumulativeDelta : Indicator, IBidAskVolumeDependent
 {
     #region Nested types
 
@@ -82,7 +81,6 @@ public class CumulativeDelta : Indicator, IBidAskVolumeDependent, ISessionTimeAn
     // PLAT-5080: the alert threshold may be set in money; persisted as the old number plus the money scalar
     private VolumeFilter _changeSize;
     private TimeSpan _customSessionStart;
-    private SessionTimeAnchors _timeAnchor;
     private SessionMode _sessionCumDeltaMode = SessionMode.DefaultSession;
     private bool _isVisible = true;
 
@@ -166,22 +164,6 @@ public class CumulativeDelta : Indicator, IBidAskVolumeDependent, ISessionTimeAn
                 RecalculateValues();
         }
     }
-
-    [Display(ResourceType = typeof(Strings), Name = nameof(Strings.SessionTimeAnchor), GroupName = nameof(Strings.Settings), Description = nameof(Strings.SessionTimeAnchorDescription), Order = 27)]
-    [Tab(TabName = nameof(Strings.Data), TabOrder = 0, ResourceType = typeof(Strings))]
-    public SessionTimeAnchors TimeAnchor
-    {
-        get => _timeAnchor;
-        set
-        {
-            _timeAnchor = value;
-
-            if (_sessionCumDeltaMode == SessionMode.CustomSession)
-                RecalculateValues();
-        }
-    }
-
-    SessionTimeAnchors? ISessionTimeAnchorIndicator.TimeAnchor => _sessionCumDeltaMode == SessionMode.CustomSession ? TimeAnchor : null;
 
     [Display(ResourceType = typeof(Strings), Name = nameof(Strings.UseScale), GroupName = nameof(Strings.Settings), Description = nameof(Strings.DisplayFromZeroDescription), Order = 30)]
     [Tab(TabName = nameof(Strings.Visualization), TabOrder = 1, ResourceType = typeof(Strings))]
@@ -433,11 +415,18 @@ public class CumulativeDelta : Indicator, IBidAskVolumeDependent, ISessionTimeAn
 
     protected override void OnCalculate(int bar, decimal value)
     {
-        if (_sessionCumDeltaMode == SessionMode.CustomSession && InstrumentInfo is null)
+        var timeZoneOffset = TimeSpan.Zero;
+
+        if (_sessionCumDeltaMode == SessionMode.CustomSession)
         {
-            // History may arrive before the provider. Wait for the actual session time zone.
-            _recalculatePending = true;
-            return;
+            if (InstrumentInfo is not { } instrumentInfo)
+            {
+                // History may arrive before the provider. Wait for the actual session time zone.
+                _recalculatePending = true;
+                return;
+            }
+
+            timeZoneOffset = instrumentInfo.TimeZoneOffset;
         }
 
         if (_recalculatePending)
@@ -476,7 +465,7 @@ public class CumulativeDelta : Indicator, IBidAskVolumeDependent, ISessionTimeAn
         {
 	        var zero = 0;// LineSeries[0].Value;
 
-            if (CheckStartBar(bar))
+            if (CheckStartBar(bar, timeZoneOffset))
             {
                 _open = zero;
                 _low = zero + candle.MinDelta;
@@ -559,7 +548,7 @@ public class CumulativeDelta : Indicator, IBidAskVolumeDependent, ISessionTimeAn
             RecalculateValues();
     }
 
-    private bool CheckStartBar(int bar)
+    private bool CheckStartBar(int bar, TimeSpan timeZoneOffset)
     {
         switch (_sessionCumDeltaMode)
         {
@@ -574,11 +563,9 @@ public class CumulativeDelta : Indicator, IBidAskVolumeDependent, ISessionTimeAn
                 var candle = GetCandle(bar);
                 var prevCandle = GetCandle(bar - 1);
 
-                return CustomSessionExtensions.IsSessionStartCrossed(
-                    InstrumentInfo.GetAnchoredTime(prevCandle.LastTime, _timeAnchor),
-                    InstrumentInfo.GetAnchoredTime(candle.Time, _timeAnchor),
-                    InstrumentInfo.GetAnchoredTime(candle.LastTime, _timeAnchor),
-                    _customSessionStart);
+                // Anchor each bar to its session date so midnight and gaps still reset.
+                var sessionOffset = timeZoneOffset - _customSessionStart;
+                return prevCandle.Time.Add(sessionOffset).Date != candle.Time.Add(sessionOffset).Date;
             default:
                 return false;
         }
