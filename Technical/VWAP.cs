@@ -195,6 +195,8 @@ public class VWAP : Indicator, IBidAskVolumeDependent
         Width = 5
     };
 
+    // Custom period only: the VWAP of the last bar inside the window, carried over the bars outside it.
+    private readonly ValueDataSeries _lastInsideValue = new("lastInsideValue");
     private readonly ValueDataSeries _sumSrcSrcVol = new("sumSrcSrcVol");
     private readonly ValueDataSeries _totalVolToClose = new("volToClose");
     private readonly ValueDataSeries _totalVolume = new("totalVolume");
@@ -595,6 +597,7 @@ public class VWAP : Indicator, IBidAskVolumeDependent
             DataSeries.ForEach(x => x.Clear());
             _totalVolToClose.Clear();
             _totalVolume.Clear();
+            _lastInsideValue.Clear();
 
             if (_userCalculation && SavePointFilter.Enabled && SavePointFilter.Value)
             {
@@ -645,6 +648,8 @@ public class VWAP : Indicator, IBidAskVolumeDependent
 
         if (Type is VWAPPeriodType.Custom && !InsideSession(bar))
         {
+            _lastInsideValue[bar] = bar > _targetBar ? _lastInsideValue[bar - 1] : 0;
+
             DataSeries.ForEach(x =>
             {
                 if (x is ValueDataSeries series)
@@ -705,6 +710,7 @@ public class VWAP : Indicator, IBidAskVolumeDependent
                     _lower[bar] = _upper1[bar] = _lower1[bar] = _upper2[bar] = _lower2[bar] = volume == 0 ? 0 : typical;
             }
 
+            _lastInsideValue[bar] = _vwapTwap[bar];
 
             return;
         }
@@ -824,6 +830,7 @@ public class VWAP : Indicator, IBidAskVolumeDependent
         _lower2[bar] = currentValue - std2;
 
         SetBackgroundValues(bar, currentValue);
+        _lastInsideValue[bar] = currentValue;
 
         if (bar == 0)
             return;
@@ -833,6 +840,10 @@ public class VWAP : Indicator, IBidAskVolumeDependent
 
         if (needReset)
         {
+            // Bars outside the custom window keep a zero value, so the previous period ended on its last bar inside the window.
+            if (Type is VWAPPeriodType.Custom)
+                lastValue = _lastInsideValue[bar - 1];
+
             if (lastValue < currentValue)
                 _prevPosValueSeries[bar] = lastValue;
             else
