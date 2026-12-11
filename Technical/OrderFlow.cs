@@ -41,7 +41,9 @@ namespace ATAS.Indicators.Technical
 
 			public decimal Volume { get; set; }
 
-			public decimal Price { get; set; }
+			public string Label { get; set; }
+
+			public int Size { get; set; }
 
 			#endregion
 		}
@@ -432,6 +434,10 @@ namespace ATAS.Indicators.Technical
 			var sells = Sells.Convert();
 			var buys = Buys.Convert();
 			var border = BorderColor.RenderObject;
+			var moneyFactor = default(VolumeValueFactor?);
+
+			if (_valuesInMoney && InstrumentInfo?.Valuation.TryGetDisplayFactor(out var factor) == true)
+				moneyFactor = factor;
 
 			lock (_locker)
 			{
@@ -505,7 +511,23 @@ namespace ATAS.Indicators.Technical
 
 					lastX = currentX - j * Spacing;
 
-					if (lastX < minX)
+					string label = null;
+					var objSize = 2 * _radius;
+
+					if (!isSmall)
+					{
+						label = moneyFactor is { } money
+							? MoneyCurrencies.FormatCompact(money.ToMoney(volume, price), money.Currency)
+							: ChartInfo.TryGetMinimizedVolumeString(volume);
+
+						var labelSize = context.MeasureString(label, Font.RenderObject);
+						objSize = Math.Max(labelSize.Width, labelSize.Height) + _size;
+					}
+
+					// The flow must not cover the chart: the whole object, not only its center, stays to the right of the last bar.
+					var leftEdge = DoNotShowAboveChart ? lastX - objSize / 2 : lastX;
+
+					if (leftEdge < minX)
 						break;
 
 					var lastY = ChartInfo.GetYByPrice(price, false);
@@ -529,7 +551,8 @@ namespace ATAS.Indicators.Technical
 						X = lastX,
 						Y = lastY,
 						Volume = isSmall ? 0 : volume,
-						Price = price
+						Label = label,
+						Size = objSize
 					});
 
 					if (!isSmall)
@@ -570,23 +593,13 @@ namespace ATAS.Indicators.Technical
 
 			ellipses.RemoveAll(x => x == null || x.Volume == 0);
 
-			var moneyFactor = default(VolumeValueFactor?);
-
-			if (_valuesInMoney && InstrumentInfo?.Valuation.TryGetDisplayFactor(out var factor) == true)
-				moneyFactor = factor;
-
 			for (var i = ellipses.Count - 1; i >= 0; i--)
 			{
 				if (ellipses[i].Y + 1 > Container.Region.Height)
 					continue;
 
-				var str = moneyFactor is { } money
-					? MoneyCurrencies.FormatCompact(money.ToMoney(ellipses[i].Volume, ellipses[i].Price), money.Currency)
-					: ChartInfo.TryGetMinimizedVolumeString(ellipses[i].Volume);
-
-				var width = context.MeasureString(str, Font.RenderObject).Width;
-				var height = context.MeasureString(str, Font.RenderObject).Height;
-				var objSize = Math.Max(width, height) + _size;
+				var str = ellipses[i].Label;
+				var objSize = ellipses[i].Size;
 				var radius = objSize / 2;
 				var rect = new Rectangle(ellipses[i].X - radius, ellipses[i].Y - radius, objSize, objSize);
 
