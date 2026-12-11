@@ -245,3 +245,4 @@ override ATAS.Indicators.Technical.TapePattern.OnValuationChanged() -> void
 override ATAS.Indicators.Technical.UnfinishedAuctionMod.OnValuationChanged() -> void
 override ATAS.Indicators.Technical.Volume.OnValuationChanged() -> void
 override ATAS.Indicators.Technical.Zigzag.OnRender(OFT.Rendering.Context.RenderContext! context, ATAS.Indicators.DrawingLayouts layout) -> void
+override ATAS.Indicators.Technical.ImbalanceRatio.OnRecalculate() -> void

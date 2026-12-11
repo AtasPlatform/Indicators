@@ -1,6 +1,7 @@
 namespace ATAS.Indicators.Technical;
 
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.ComponentModel.DataAnnotations;
@@ -27,6 +28,9 @@ public class ImbalanceRatio : Indicator, IBidAskVolumeDependent
 {
 	#region Fields
 
+	// Imbalance rows per bar for the render thread: OnRender must not enumerate the price selection lists
+	// that OnCalculate clears and refills on every tick (AVA-1396)
+	private readonly ConcurrentDictionary<int, (int Buy, int Sell)> _rowCounts = new();
 	private readonly Dictionary<int, RenderFont> _fontCache = new();
 	private readonly CrossColor _transparent = Color.Transparent.Convert();
 
@@ -256,6 +260,12 @@ public class ImbalanceRatio : Indicator, IBidAskVolumeDependent
 	    _textColor = ChartInfo.ColorsStore.FootprintMaximumVolumeTextColor;
     }
 
+	// not in OnCalculate at bar 0: a chart with a single candle recalculates bar 0 on every tick
+	protected override void OnRecalculate()
+	{
+		_rowCounts.Clear();
+	}
+
 	protected override void OnRender(RenderContext context, DrawingLayouts layout)
 	{
 		var barWidth = Math.Max(1, ChartInfo.GetXByBar(1) - ChartInfo.GetXByBar(0));
@@ -264,8 +274,7 @@ public class ImbalanceRatio : Indicator, IBidAskVolumeDependent
 		for (var i = FirstVisibleBarNumber; i <= LastVisibleBarNumber; i++)
 		{
 			var candle = GetCandle(i);
-			var buyRows = _renderSeries[i].Count(x => (OrderDirections)x.Context == OrderDirections.Buy);
-			var sellRows = _renderSeries[i].Count(x => (OrderDirections)x.Context == OrderDirections.Sell);
+			_rowCounts.TryGetValue(i, out var rows);
 
 			var y = ChartInfo.GetYByPrice(
 				candle.Delta >= 0
@@ -278,7 +287,7 @@ public class ImbalanceRatio : Indicator, IBidAskVolumeDependent
 			var rect = new Rectangle(ChartInfo.GetXByBar(i), y, barWidth, priceHeight);
 			context.FillRectangle(candle.Delta >= 0 ? _buyColor : _sellColor, rect);
 
-			var renderText = $"{buyRows}x{sellRows}";
+			var renderText = $"{rows.Buy}x{rows.Sell}";
 			var font = GetFittingFont(context, renderText, rect.Size);
 
 			if (font is not null)
@@ -290,6 +299,9 @@ public class ImbalanceRatio : Indicator, IBidAskVolumeDependent
 	{
 		var candle = GetCandle(bar);
 		_renderSeries[bar].Clear();
+
+		var buyRows = 0;
+		var sellRows = 0;
 
 		// Diagonal comparison matching the footprint Bid/Ask imbalance logic:
 		// ask at the upper level vs bid one tick below. A missing level counts as zero,
@@ -310,11 +322,19 @@ public class ImbalanceRatio : Indicator, IBidAskVolumeDependent
 				continue;
 
 			if (_volumeFilter.Compare(ask, price) >= 0 && (bid == 0 || ask / bid > _imbalanceRatio))
+			{
 				AddImbalance(bar, price, OrderDirections.Buy);
+				buyRows++;
+			}
 
 			if (_volumeFilter.Compare(bid, price - InstrumentInfo.TickSize) >= 0 && (ask == 0 || bid / ask > _imbalanceRatio))
+			{
 				AddImbalance(bar, price - InstrumentInfo.TickSize, OrderDirections.Sell);
+				sellRows++;
+			}
 		}
+
+		_rowCounts[bar] = (buyRows, sellRows);
 	}
 
 	#endregion
