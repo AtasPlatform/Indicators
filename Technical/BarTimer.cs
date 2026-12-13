@@ -13,6 +13,7 @@ namespace ATAS.Indicators.Technical
 
 	using OFT.Attributes;
     using OFT.Localization;
+    using OFT.Rendering;
     using OFT.Rendering.Context;
 	using OFT.Rendering.Tools;
 
@@ -731,6 +732,11 @@ namespace ATAS.Indicators.Technical
 
 		private void DrawPriceScaleMarker(RenderContext context, decimal price, string indicatorText, Color backgroundColor, Color textColor)
 		{
+			// Keep the configured text color when it contrasts with the visible marker fill.
+			var contrastColor = backgroundColor.GetContrastingColor(ChartInfo.ColorsStore.BaseBackgroundColor);
+			if (textColor.GetContrastingColor() == contrastColor)
+				textColor = contrastColor;
+
 			var bounds = context.ClipBounds;
 			context.ResetClip();
 
