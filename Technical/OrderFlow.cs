@@ -209,7 +209,7 @@ namespace ATAS.Indicators.Technical
 			}
 		}
 
-		[Display(ResourceType = typeof(Strings), Name = nameof(Strings.Size), GroupName = nameof(Strings.Visualization), Description = nameof(Strings.ObjectSizeDescription), Order = 160)]
+		[Display(ResourceType = typeof(Strings), Name = nameof(Strings.Size), GroupName = nameof(Strings.Visualization), Description = nameof(Strings.OrderFlowMarkerSizeDescription), Order = 160)]
 		[Range(1, 200)]
 		public int Size
 		{
