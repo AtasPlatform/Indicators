@@ -391,7 +391,11 @@ namespace ATAS.Indicators.Technical
 
 			var x0 = Container.Region.X;
 			var y0 = Container.Region.Y;
-			var timeLocation = TimeLocation == Location.Price && _isUnsupportedTimeFrame
+			var priceAxis = Rectangle.Empty;
+
+			// With no price axis to put the marker on - the DOM Trader hides it by default - the timer
+			// falls back to the corner, as on the chart types it does not support (AVA-1416).
+			var timeLocation = TimeLocation == Location.Price && (_isUnsupportedTimeFrame || !TryGetPriceAxis(out priceAxis))
 				? Location.BottomLeft
 				: TimeLocation;
 
@@ -423,7 +427,7 @@ namespace ATAS.Indicators.Technical
 
 			if (timeLocation == Location.Price)
 			{
-				DrawPriceScaleMarker(context, candle.Close, renderText, bgColor, textColor);
+				DrawPriceScaleMarker(context, priceAxis, candle.Close, renderText, bgColor, textColor);
 				return;
 			}
 
@@ -730,7 +734,28 @@ namespace ATAS.Indicators.Technical
 				&& int.TryParse(values[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out third);
 		}
 
-		private void DrawPriceScaleMarker(RenderContext context, decimal price, string indicatorText, Color backgroundColor, Color textColor)
+		/// <summary>
+		/// The price axis column the marker is drawn in; false while the chart hides its price axis.
+		/// </summary>
+		private bool TryGetPriceAxis(out Rectangle axis)
+		{
+			var chart = ChartInfo.PriceChartContainer.Region;
+
+			// A side panel such as the DOM Trader lies between the axis and the right edge of the chart and is
+			// drawn after the indicators: a marker stretched to that edge centred its text under the panel,
+			// which painted over it and left an empty badge on the axis (AVA-1416).
+			if (ChartInfo is IPriceAxisLabelRenderer host)
+			{
+				axis = host.PriceAxisRegion with { Y = chart.Y, Height = chart.Height };
+				return axis.Width > 0;
+			}
+
+			// Hosts that do not report the axis: everything to the right of the price chart
+			axis = Rectangle.FromLTRB(chart.Right, chart.Top, ChartInfo.ChartContainer.Region.Right, chart.Bottom);
+			return !ChartInfo.HidePriceAxis;
+		}
+
+		private void DrawPriceScaleMarker(RenderContext context, Rectangle axis, decimal price, string indicatorText, Color backgroundColor, Color textColor)
 		{
 			// Keep the configured text color when it contrasts with the visible marker fill.
 			var contrastColor = backgroundColor.GetContrastingColor(ChartInfo.ColorsStore.BaseBackgroundColor);
@@ -749,20 +774,14 @@ namespace ATAS.Indicators.Technical
 
 				var lineHeight = Math.Max(priceTextSize.Height, indicatorTextSize.Height);
 				var labelHeight = lineHeight * 2;
-				var x = ChartInfo.PriceChartContainer.Region.Right;
+				var x = axis.X;
 				var y = ChartInfo.GetYByPrice(price, false);
 				var arrowWidth = Math.Max(3, lineHeight / 4);
-				var rightX = ChartInfo.ChartContainer.Region.Right;
+				var rightX = axis.Right;
 				var leftX = x + arrowWidth;
 
 				var upperY = y - labelHeight / 2;
 				var lowerY = upperY + labelHeight;
-
-				var axis = ChartInfo.PriceChartContainer.Region with
-				{
-					X = x,
-					Width = rightX - x
-				};
 
 				context.SetClip(axis);
 
