@@ -6,15 +6,23 @@ namespace ATAS.Indicators.Technical
 	using System.Drawing;
 	using System.Drawing.Imaging;
 	using System.IO;
+	using System.Runtime.InteropServices;
 
 	using OFT.Attributes;
 	using OFT.Attributes.Editors;
-    using OFT.Localization;
-    using OFT.Rendering.Context;
+	using OFT.Localization;
+	using OFT.Rendering;
+	using OFT.Rendering.Context;
+
+#if CROSS_PLATFORM
+	using SkiaSharp;
+#endif
+
+	using Utils.Common.Logging;
 
 	[DisplayName("Background Picture")]
-    [Display(ResourceType = typeof(Strings), Description = nameof(Strings.LogoIndDescription))]
-    [HelpLink("https://help.atas.net/support/solutions/articles/72000602528")]
+	[Display(ResourceType = typeof(Strings), Description = nameof(Strings.LogoIndDescription))]
+	[HelpLink("https://help.atas.net/support/solutions/articles/72000602528")]
 	public class Logo : Indicator
 	{
 		#region Nested types
@@ -37,15 +45,70 @@ namespace ATAS.Indicators.Technical
 			BottomRight
 		}
 
+		// Premultiplied 32-bit BGRA pixels, top row first: the format every render backend takes
+		// in DrawStaticImage(IBitmapImage). Unlike System.Drawing.Image it works on macOS too.
+		private sealed class PixelImage : IBitmapImage
+		{
+			#region ctor
+
+			public PixelImage(int width, int height, byte[] pixels)
+			{
+				Size = new Size(width, height);
+				Pixels = pixels;
+			}
+
+			#endregion
+
+			#region Auto properties
+
+			public Size Size { get; }
+
+			public byte[] Pixels { get; }
+
+			#endregion
+
+			#region Properties
+
+			public PixelFormat PixelFormat => PixelFormat.Format32bppPArgb;
+
+			#endregion
+
+			#region Public methods
+
+			public ReadOnlySpan<byte> GetData() => Pixels;
+
+			// The pixels are managed; native copies belong to the render surface caches.
+			public void Dispose()
+			{
+			}
+
+			#endregion
+		}
+
+		#endregion
+
+		#region Const fields
+
+		private const long MaxFileSize = 1 << 20;
+
+		#endregion
+
+		#region Readonly fields
+
+		private readonly object _locker = new();
+
 		#endregion
 
 		#region Fields
 
 		private string _filePath;
-		private Image _image;
-		private DateTime _lastRender = DateTime.Now;
-		private object _locker = new();
-		private Image _source;
+
+		// The picture with Transparency applied; rebuilt on render when the transparency changes.
+		private PixelImage _image;
+		private int _imageTransparency;
+
+		// The decoded picture at full opacity.
+		private PixelImage _source;
 		private int _transparency;
 
 		#endregion
@@ -66,17 +129,10 @@ namespace ATAS.Indicators.Technical
 			get => _transparency;
 			set
 			{
-				if (_source != null && (DateTime.Now - _lastRender).TotalMilliseconds >= 200)
-				{
-					lock (_locker)
-					{
-						_image = SetOpacity(_source, (float)(value * 0.01));
-						_lastRender = DateTime.Now;
-						RedrawChart();
-					}
-				}
-
 				_transparency = value;
+
+				if (_source != null)
+					RedrawChart();
 			}
 		}
 
@@ -123,32 +179,6 @@ namespace ATAS.Indicators.Technical
 
 		#endregion
 
-		#region Private methods
-
-		private Image SetOpacity(Image image, float opacity)
-		{
-			var bmp = new Bitmap(image.Width, image.Height);
-
-			using var g = Graphics.FromImage(bmp);
-
-			var matrix = new ColorMatrix
-			{
-				Matrix33 = opacity
-			};
-			var attributes = new ImageAttributes();
-
-			attributes.SetColorMatrix(matrix, ColorMatrixFlag.Default,
-				ColorAdjustType.Bitmap);
-
-			g.DrawImage(image, new Rectangle(0, 0, bmp.Width, bmp.Height),
-				0, 0, image.Width, image.Height,
-				GraphicsUnit.Pixel, attributes);
-
-			return bmp;
-		}
-
-		#endregion
-
 		#region Overrides of BaseIndicator
 
 		protected override void OnInitialize()
@@ -160,18 +190,29 @@ namespace ATAS.Indicators.Technical
 		{
 			lock (_locker)
 			{
-				if (File.Exists(_filePath))
-				{
-					if (new FileInfo(_filePath).Length <= Math.Pow(2, 20))
-						_source = Image.FromFile(_filePath);
-					else
-						AddAlert("alert1", "File is too big to load!");
-				}
-				else
-					_source = null;
+				_source = null;
+				_image = null;
 
-				if (_source != null)
-					_image = SetOpacity(_source, (float)(Transparency * 0.01));
+				if (string.IsNullOrEmpty(_filePath) || !File.Exists(_filePath))
+					return;
+
+				if (new FileInfo(_filePath).Length > MaxFileSize)
+				{
+					AddAlert("alert1", "File is too big to load!");
+					return;
+				}
+
+				try
+				{
+					_source = Decode(File.ReadAllBytes(_filePath));
+				}
+				catch (Exception e)
+				{
+					this.LogWarn("Background Picture: cannot load '{0}': {1}", _filePath, e.Message);
+				}
+
+				if (_source == null)
+					AddAlert("alert1", "Cannot load the picture: the file format is not supported!");
 			}
 		}
 
@@ -185,15 +226,18 @@ namespace ATAS.Indicators.Technical
 			{
 				if (_source == null)
 					return;
-			}
 
-			var x = 0;
-			var y = 0;
+				if (_image == null || _imageTransparency != _transparency)
+				{
+					_image = ApplyOpacity(_source, _transparency);
+					_imageTransparency = _transparency;
+				}
 
-			lock (_locker)
-			{
-				var imageWidth = (int)Math.Round(Scale * 0.01m * _image.Width);
-				var imageHeight = (int)Math.Round(Scale * 0.01m * _image.Height);
+				var imageWidth = (int)Math.Round(Scale * 0.01m * _image.Size.Width);
+				var imageHeight = (int)Math.Round(Scale * 0.01m * _image.Size.Height);
+
+				int x;
+				int y;
 
 				switch (LogoLocation)
 				{
@@ -239,6 +283,84 @@ namespace ATAS.Indicators.Technical
 				context.DrawStaticImage(_image, rect);
 			}
 		}
+
+		#endregion
+
+		#region Private static methods
+
+		// Transparency is the opacity in percent. The pixels are premultiplied, so scaling
+		// every channel, alpha included, applies the opacity.
+		private static PixelImage ApplyOpacity(PixelImage source, int transparency)
+		{
+			var opacity = Math.Clamp(transparency, 0, 100);
+
+			if (opacity == 100)
+				return source;
+
+			var sourcePixels = source.Pixels;
+			var pixels = new byte[sourcePixels.Length];
+
+			for (var i = 0; i < sourcePixels.Length; i++)
+				pixels[i] = (byte)((sourcePixels[i] * opacity + 50) / 100);
+
+			return new PixelImage(source.Size.Width, source.Size.Height, pixels);
+		}
+
+#if CROSS_PLATFORM
+		// ATAS X runs on macOS, where System.Drawing is not supported: decode with Skia.
+		private static PixelImage Decode(byte[] data)
+		{
+			using var decoded = SKBitmap.Decode(data);
+
+			if (decoded == null || decoded.Width <= 0 || decoded.Height <= 0)
+				return null;
+
+			using var pixmap = decoded.PeekPixels();
+
+			if (pixmap == null)
+				return null;
+
+			var info = new SKImageInfo(decoded.Width, decoded.Height, SKColorType.Bgra8888, SKAlphaType.Premul);
+			var pixels = new byte[info.BytesSize];
+			var handle = GCHandle.Alloc(pixels, GCHandleType.Pinned);
+
+			try
+			{
+				if (!pixmap.ReadPixels(info, handle.AddrOfPinnedObject(), info.RowBytes))
+					return null;
+			}
+			finally
+			{
+				handle.Free();
+			}
+
+			return new PixelImage(info.Width, info.Height, pixels);
+		}
+#else
+		private static PixelImage Decode(byte[] data)
+		{
+			using var stream = new MemoryStream(data);
+			using var decoded = new Bitmap(stream);
+
+			var width = decoded.Width;
+			var height = decoded.Height;
+			var rowBytes = width * 4;
+			var pixels = new byte[rowBytes * height];
+			var bitmapData = decoded.LockBits(new Rectangle(0, 0, width, height), ImageLockMode.ReadOnly, PixelFormat.Format32bppPArgb);
+
+			try
+			{
+				for (var row = 0; row < height; row++)
+					Marshal.Copy(bitmapData.Scan0 + row * bitmapData.Stride, pixels, row * rowBytes, rowBytes);
+			}
+			finally
+			{
+				decoded.UnlockBits(bitmapData);
+			}
+
+			return new PixelImage(width, height, pixels);
+		}
+#endif
 
 		#endregion
 	}

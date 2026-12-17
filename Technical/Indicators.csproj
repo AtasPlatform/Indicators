@@ -83,6 +83,9 @@
 		<Reference Include="Avalonia" Condition=" '$(Platform)' == 'Cross' ">
 			<HintPath>$(ATAS_BASE)\Avalonia.Base.dll</HintPath>
 		</Reference>
+		<Reference Include="SkiaSharp" Condition=" '$(Platform)' == 'Cross' ">
+			<HintPath>$(ATAS_BASE)\SkiaSharp.dll</HintPath>
+		</Reference>
 	</ItemGroup>
 	<ItemGroup>
 		<PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
