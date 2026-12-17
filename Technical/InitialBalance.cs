@@ -6,6 +6,7 @@ using System.ComponentModel.DataAnnotations;
 using System.Drawing;
 using System.Linq;
 using System.Collections.Generic;
+using System.Runtime.Serialization;
 
 using ATAS.Indicators.Drawing;
 
@@ -17,7 +18,7 @@ using OFT.Rendering.Settings;
 [Category(IndicatorCategories.VolumeOrderFlow)]
 [Display(ResourceType = typeof(Strings), Description = nameof(Strings.InitialBalanceIndDescription))]
 [HelpLink("https://help.atas.net/support/solutions/articles/72000602294")]
-public class InitialBalance : Indicator
+public class InitialBalance : Indicator, ISessionTimeAnchorIndicator
 {
 	#region Nested types
 
@@ -173,6 +174,8 @@ public class InitialBalance : Indicator
 	private int _borderWidth = 1;
 	private bool _calculate;
 	private bool _customSessionStart;
+	// PLAT-907: a new indicator anchors its session to the exchange time (product, 17.12.2026); OnDeserializing keeps the chart time of settings saved without the anchor.
+	private SessionTimeAnchors _timeAnchor = SessionTimeAnchors.ExchangeTime;
 	private int _days = 20;
     private bool _drawText = true;
 	private TimeSpan _endDate;
@@ -282,11 +285,13 @@ public class InitialBalance : Indicator
 		{
 			_customSessionStart = value;
 			RecalculateValues();
+			RaisePropertyChanged(nameof(CustomSessionStart));
 		}
 	}
 
 	[Display(ResourceType = typeof(Strings), Name = nameof(Strings.StartTime),
 		GroupName = nameof(Strings.SessionTime), Description = nameof(Strings.StartTimeDescription), Order = 20)]
+	[EnabledWhen(nameof(CustomSessionStart), true)]
 	public TimeSpan StartDate
 	{
 		get => _startDate;
@@ -299,6 +304,7 @@ public class InitialBalance : Indicator
 
 	[Display(ResourceType = typeof(Strings), Name = nameof(Strings.EndTime),
 		GroupName = nameof(Strings.SessionTime), Description = nameof(Strings.EndTimeDescription), Order = 25)]
+	[EnabledWhen(nameof(CustomSessionStart), true)]
 	public TimeSpan EndDate
 	{
 		get => _endDate;
@@ -308,6 +314,21 @@ public class InitialBalance : Indicator
 			RecalculateValues();
 		}
 	}
+
+	[Display(ResourceType = typeof(Strings), Name = nameof(Strings.SessionTimeAnchor),
+		GroupName = nameof(Strings.SessionTime), Description = nameof(Strings.SessionTimeAnchorDescription), Order = 27)]
+	[EnabledWhen(nameof(CustomSessionStart), true)]
+	public SessionTimeAnchors TimeAnchor
+	{
+		get => _timeAnchor;
+		set
+		{
+			_timeAnchor = value;
+			RecalculateValues();
+		}
+	}
+
+	SessionTimeAnchors? ISessionTimeAnchorIndicator.TimeAnchor => CustomSessionStart ? TimeAnchor : null;
 
     [Parameter]
     [Display(ResourceType = typeof(Strings), Name = nameof(Strings.Period),
@@ -557,8 +578,8 @@ public class InitialBalance : Indicator
 		_initialized = true;
 		var candle = GetCandle(bar);
 
-		var time = candle.Time.Add(InstrumentInfo.TimeZoneOffset).TimeOfDay;
-		var lastTime = candle.LastTime.Add(InstrumentInfo.TimeZoneOffset).TimeOfDay;
+		var time = InstrumentInfo.GetAnchoredTime(candle.Time, TimeAnchor).TimeOfDay;
+		var lastTime = InstrumentInfo.GetAnchoredTime(candle.LastTime, TimeAnchor).TimeOfDay;
 		
         if (CustomSessionStart)
 		{
@@ -585,7 +606,7 @@ public class InitialBalance : Indicator
 			}
 		}
 
-        var candleFullDateTime = candle.Time.Add(InstrumentInfo.TimeZoneOffset);
+        var candleFullDateTime = InstrumentInfo.GetAnchoredTime(candle.Time, TimeAnchor);
 		var isStart = false;
 		var isEnd = false;
 
@@ -721,7 +742,7 @@ public class InitialBalance : Indicator
 
     private DateTime GetPrevDateTime(int bar)
     {
-		return GetCandle(bar - 1).Time.Add(InstrumentInfo.TimeZoneOffset);
+		return InstrumentInfo.GetAnchoredTime(GetCandle(bar - 1).Time, TimeAnchor);
     }
 
 	protected override void OnDispose()
@@ -741,6 +762,13 @@ public class InitialBalance : Indicator
 	#endregion
 
 	#region Private methods
+
+	// PLAT-907: settings saved by older builds have no anchor and were made in the chart time.
+	[OnDeserializing]
+	private void OnDeserializing(StreamingContext context)
+	{
+		_timeAnchor = SessionTimeAnchors.ChartTime;
+	}
 
 	private void UpdateText(string text, ValueDataSeries series, int bar, decimal price)
 	{

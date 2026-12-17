@@ -5,6 +5,7 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using System.ComponentModel.DataAnnotations;
 using System.Linq;
+using System.Runtime.Serialization;
 
 using Newtonsoft.Json;
 
@@ -21,7 +22,7 @@ using static DynamicLevels;
 [DisplayName("Cluster Search")]
 [Display(ResourceType = typeof(Strings), Description = nameof(Strings.ClusterSearchDescription))]
 [HelpLink("https://help.atas.net/support/solutions/articles/72000602240")]
-public partial class ClusterSearch : Indicator, IBidAskVolumeDependent
+public partial class ClusterSearch : Indicator, IBidAskVolumeDependent, ISessionTimeAnchorIndicator
 {
 	#region Readonly initialized fields
 
@@ -81,6 +82,8 @@ public partial class ClusterSearch : Indicator, IBidAskVolumeDependent
 	private CalcMode _type = CalcMode.Volume;
 	private bool _usePrevClose;
 	private bool _useTimeFilter;
+	// PLAT-907: a new indicator anchors its session to the exchange time (product, 17.12.2026); OnDeserializing keeps the chart time of settings saved without the anchor.
+	private SessionTimeAnchors _timeAnchor = SessionTimeAnchors.ExchangeTime;
 	private int _visualObjectsTransparency;
 	private ObjectType _visualType = ObjectType.Rectangle;
 
@@ -347,6 +350,13 @@ public partial class ClusterSearch : Indicator, IBidAskVolumeDependent
 	#endregion
 
 	#region Private methods
+
+	// PLAT-907: settings saved by older builds have no anchor and were made in the chart time.
+	[OnDeserializing]
+	private void OnDeserializing(StreamingContext context)
+	{
+		_timeAnchor = SessionTimeAnchors.ChartTime;
+	}
 
 	// Find the 11th-largest Context value across all rendered clusters using a
 	// stack-allocated top-K buffer. If total count <= 10, returns the smallest.
@@ -807,7 +817,7 @@ public partial class ClusterSearch : Indicator, IBidAskVolumeDependent
 
 		if (UseTimeFilter)
 		{
-			var time = candle.Time.Add(InstrumentInfo.TimeZoneOffset);
+			var time = InstrumentInfo.GetAnchoredTime(candle.Time, TimeAnchor);
 
 			if (TimeFrom < TimeTo)
 			{
@@ -1310,12 +1320,14 @@ public partial class ClusterSearch : Indicator, IBidAskVolumeDependent
 		{
 			_useTimeFilter = value;
 			RecalculateValues();
+			RaisePropertyChanged(nameof(UseTimeFilter));
 		}
 	}
 
 	[Display(ResourceType = typeof(Strings), GroupName = nameof(Strings.TimeFiltration), Name = nameof(Strings.TimeFrom), Order = 510,
 		Description = nameof(Strings.TimeFromDescription))]
 	[Tab(TabName = nameof(Strings.Data), TabOrder = 0, ResourceType = typeof(Strings))]
+	[EnabledWhen(nameof(UseTimeFilter), true)]
 	public TimeSpan TimeFrom
 	{
 		get => _timeFrom;
@@ -1329,6 +1341,7 @@ public partial class ClusterSearch : Indicator, IBidAskVolumeDependent
 	[Display(ResourceType = typeof(Strings), GroupName = nameof(Strings.TimeFiltration), Name = nameof(Strings.TimeTo), Order = 520,
 		Description = nameof(Strings.TimeToDescription))]
 	[Tab(TabName = nameof(Strings.Data), TabOrder = 0, ResourceType = typeof(Strings))]
+	[EnabledWhen(nameof(UseTimeFilter), true)]
 	public TimeSpan TimeTo
 	{
 		get => _timeTo;
@@ -1338,6 +1351,24 @@ public partial class ClusterSearch : Indicator, IBidAskVolumeDependent
 			RecalculateValues();
 		}
 	}
+
+	[Display(ResourceType = typeof(Strings), GroupName = nameof(Strings.TimeFiltration), Name = nameof(Strings.SessionTimeAnchor), Order = 525,
+		Description = nameof(Strings.SessionTimeAnchorDescription))]
+	[Tab(TabName = nameof(Strings.Data), TabOrder = 0, ResourceType = typeof(Strings))]
+	[EnabledWhen(nameof(UseTimeFilter), true)]
+	public SessionTimeAnchors TimeAnchor
+	{
+		get => _timeAnchor;
+		set
+		{
+			_timeAnchor = value;
+
+			if (_useTimeFilter)
+				RecalculateValues();
+		}
+	}
+
+	SessionTimeAnchors? ISessionTimeAnchorIndicator.TimeAnchor => UseTimeFilter ? TimeAnchor : null;
 
 	#endregion
 

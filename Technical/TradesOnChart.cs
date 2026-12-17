@@ -347,8 +347,8 @@ public class TradesOnChart : Indicator
         var cornerRadius = 3;
 
         var direction = trade.Direction == OrderDirections.Buy ? "Long" : "Short";
-        var openTime = trade.OpenTime.Add(InstrumentInfo.TimeZoneOffset);
-        var closeTime = trade.CloseTime.Add(InstrumentInfo.TimeZoneOffset);
+        var openTime = InstrumentInfo.ToChartTime(trade.OpenTime);
+        var closeTime = InstrumentInfo.ToChartTime(trade.CloseTime);
 
         var topText = $"{direction} {trade.Volume} {trade.Security}{Environment.NewLine}{Environment.NewLine}" +
                       $"Entry\t:  {ChartInfo.GetPriceString(trade.OpenPrice)}  {openTime:dd MMM HH:mm:ss}{Environment.NewLine}" +
