@@ -78,6 +78,7 @@ ATAS.Indicators.Technical.CumulativeDelta.ChangeSizeFilter.get -> ATAS.Indicator
 ATAS.Indicators.Technical.CumulativeDelta.ChangeSizeFilter.set -> void
 ATAS.Indicators.Technical.CumulativeDelta.ChangeSizeMoney.get -> string?
 ATAS.Indicators.Technical.CumulativeDelta.ChangeSizeMoney.set -> void
+ATAS.Indicators.Technical.DailyLines.TextColor.set -> void
 ATAS.Indicators.Technical.Delta.DownAlert.get -> ATAS.Indicators.VolumeFilter!
 ATAS.Indicators.Technical.Delta.FilterMoney.get -> string?
 ATAS.Indicators.Technical.Delta.FilterMoney.set -> void
