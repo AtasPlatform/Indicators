@@ -39,7 +39,7 @@ public class AccountInfoDisplay : Indicator
 	private readonly object _tradeLock = new();
 	private Position _trackedPosition;
 	private int _tradeSide; // sign of the tracked trade: 1 long, -1 short, 0 flat
-	private decimal _currentTradeMaxOpenPnl;
+	private decimal? _currentTradeMaxOpenPnl; // null until the open PnL of the trade is known
 	private decimal? _lastTradeMaxOpenPnl;
 
 	#endregion
@@ -304,9 +304,9 @@ public class AccountInfoDisplay : Indicator
 
 	private void OnTrackedPositionPropertyChanged(object sender, PropertyChangedEventArgs e)
 	{
-		// UnrealizedPnL raises PropertyChanged on every recalculation, so every peak is seen,
+		// OpenPnL raises PropertyChanged on every recalculation, so every peak is seen,
 		// including the ones that happen between two rendered frames.
-		if (e.PropertyName is nameof(Position.UnrealizedPnL) or nameof(Position.Volume) or nameof(Position.IsInPosition) or null or "")
+		if (e.PropertyName is nameof(Position.OpenPnL) or nameof(Position.Volume) or nameof(Position.IsInPosition) or null or "")
 			UpdateTrade((Position)sender);
 	}
 
@@ -343,7 +343,7 @@ public class AccountInfoDisplay : Indicator
 		lock (_tradeLock)
 		{
 			_tradeSide = 0;
-			_currentTradeMaxOpenPnl = 0m;
+			_currentTradeMaxOpenPnl = null;
 			_lastTradeMaxOpenPnl = null;
 		}
 
@@ -359,7 +359,8 @@ public class AccountInfoDisplay : Indicator
 	{
 		// The position's own PnL is used, not Portfolio.OpenPnL, which includes other positions of the account.
 		var side = position.IsInPosition ? Math.Sign(position.Volume) : 0;
-		var pnl = position.UnrealizedPnL;
+		// It is null while the platform does not know it: such an update has no peak to record.
+		var pnl = position.OpenPnL;
 		var changed = false;
 
 		lock (_tradeLock)
@@ -377,7 +378,7 @@ public class AccountInfoDisplay : Indicator
 				_tradeSide = side;
 				changed = true;
 			}
-			else if (side != 0 && pnl > _currentTradeMaxOpenPnl)
+			else if (side != 0 && pnl.HasValue && (_currentTradeMaxOpenPnl is null || pnl > _currentTradeMaxOpenPnl))
 			{
 				_currentTradeMaxOpenPnl = pnl;
 				changed = true;
@@ -418,7 +419,7 @@ public class AccountInfoDisplay : Indicator
 		if (ShowMaxOpenPnL || ShowLastTradeMaxOpenPnL)
 		{
 			int side;
-			decimal currentMax;
+			decimal? currentMax;
 			decimal? lastMax;
 
 			lock (_tradeLock)
@@ -428,8 +429,8 @@ public class AccountInfoDisplay : Indicator
 				lastMax = _lastTradeMaxOpenPnl;
 			}
 
-			if (ShowMaxOpenPnL && side != 0)
-				lines.Add(new("Max open PnL", FormatCurrency(currentMax), currentMax));
+			if (ShowMaxOpenPnL && side != 0 && currentMax.HasValue)
+				lines.Add(new("Max open PnL", FormatCurrency(currentMax.Value), currentMax.Value));
 
 			if (ShowLastTradeMaxOpenPnL && side == 0 && lastMax.HasValue)
 				lines.Add(new("Last trade max PnL", FormatCurrency(lastMax.Value), lastMax.Value));
