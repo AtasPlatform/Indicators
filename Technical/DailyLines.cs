@@ -148,7 +148,7 @@ public class DailyLines : Indicator, ISessionTimeAnchorIndicator
 	private SessionRange _prevSessionRange;
 	private SessionRange _sessionRange;
 	private bool _showText = true;
-	private int _lastDefaultSession;
+	private int _lastDefaultSession = -1;
 
 	#endregion
 
@@ -462,6 +462,7 @@ public class DailyLines : Indicator, ISessionTimeAnchorIndicator
 		_sessionRange = new SessionRange();
 		_newSessionWait = false;
 		_newWeekWait = false;
+		_lastDefaultSession = -1;
 	}
 
 	/// <summary>
