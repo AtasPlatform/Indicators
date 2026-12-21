@@ -257,6 +257,16 @@ public class DailyLines : Indicator, ISessionTimeAnchorIndicator
         Description = nameof(Strings.FontSizeDescription), Order = 205)]
     public FilterInt TextSize { get; set; } = new(false);
 
+    /// <summary>
+    /// Color of the level labels on the chart. <see langword="null"/> means "Auto": each label takes the color of its line,
+    /// as before the setting existed, so templates and workspaces saved without it read as Auto.
+    /// The price on the price scale is not affected.
+    /// </summary>
+    [Tab(TabName = nameof(Strings.Visualization), TabOrder = 1, ResourceType = typeof(Strings))]
+    [Display(ResourceType = typeof(Strings), Name = nameof(Strings.TextColor), GroupName = nameof(Strings.Show),
+        Description = nameof(Strings.DailyLinesTextColorDescription), Order = 207)]
+    public CrossColor? TextColor { get; set; }
+
     [Tab(TabName = nameof(Strings.Visualization), TabOrder = 1, ResourceType = typeof(Strings))]
     [Display(ResourceType = typeof(Strings), Name = nameof(Strings.ShowPriceLabels), GroupName = nameof(Strings.Show),
         Description = nameof(Strings.ShowSelectedPriceOnPriceAxisDescription), Order = 210)]
@@ -673,7 +683,10 @@ public class DailyLines : Indicator, ISessionTimeAnchorIndicator
 			RedrawChart();
 		}
 		else if (sender.Equals(TextSize))
+		{
 			_fontSetting.Size = TextSize.Value;
+			RedrawChart();
+		}
 	}
 
 	private void DrawString(RenderContext context, RenderFont font, string renderText, int yPrice, Color color)
@@ -720,7 +733,7 @@ public class DailyLines : Indicator, ISessionTimeAnchorIndicator
 		var renderText = string.IsNullOrEmpty(text) ? $"{periodStr} {ohlc}" : text;
 
 		if (ShowText)
-			DrawString(context, _fontSetting.RenderObject, renderText, y - offset, pen.RenderObject.Color);
+			DrawString(context, _fontSetting.RenderObject, renderText, y - offset, TextColor?.Convert() ?? pen.RenderObject.Color);
 
 		if (ShowPrice)
 		{
