@@ -70,9 +70,6 @@ namespace ATAS.Indicators.Technical
 			get => _rangeFilter;
 			set
 			{
-				if (_calcMode == Mode.Percentage)
-					return;
-
 				_rangeFilter = value;
 				RecalculateValues();
 			}

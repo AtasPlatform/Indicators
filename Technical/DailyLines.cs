@@ -6,6 +6,7 @@ using System.ComponentModel.DataAnnotations;
 using System.Drawing;
 using System.Globalization;
 using System.Reflection;
+using System.Runtime.Serialization;
 
 using ATAS.Indicators.Drawing;
 
@@ -20,7 +21,7 @@ using Color = System.Drawing.Color;
 [DisplayName("Daily Lines")]
 [Display(ResourceType = typeof(Strings), Description = nameof(Strings.DailyLinesDescription))]
 [HelpLink("https://help.atas.net/support/solutions/articles/72000602284")]
-public class DailyLines : Indicator
+public class DailyLines : Indicator, ISessionTimeAnchorIndicator
 {
 	#region Nested types
 
@@ -196,7 +197,7 @@ public class DailyLines : Indicator
         set
         {
             _customSession = value;
-            FilterStartTime.Enabled = FilterEndTime.Enabled = _customSession;
+            FilterStartTime.Enabled = FilterEndTime.Enabled = TimeAnchorFilter.Enabled = _customSession;
             RecalculateValues();
         }
     }
@@ -225,6 +226,13 @@ public class DailyLines : Indicator
         set => FilterEndTime.Value = value;
     }
 
+    [Display(ResourceType = typeof(Strings), Name = nameof(Strings.SessionTimeAnchor), GroupName = nameof(Strings.Filters),
+        Description = nameof(Strings.SessionTimeAnchorDescription), Order = 121)]
+    // PLAT-907: a new indicator anchors its session to the exchange time (product, 17.12.2026); OnDeserializing keeps the chart time of settings saved without the anchor.
+    public FilterEnum<SessionTimeAnchors> TimeAnchorFilter { get; set; } = new(false) { Value = SessionTimeAnchors.ExchangeTime };
+
+    SessionTimeAnchors? ISessionTimeAnchorIndicator.TimeAnchor => CustomSession ? TimeAnchorFilter?.Value : null;
+
     #endregion
 
     #region Show
@@ -248,6 +256,16 @@ public class DailyLines : Indicator
     [Display(ResourceType = typeof(Strings), Name = nameof(Strings.TextSize), GroupName = nameof(Strings.Show),
         Description = nameof(Strings.FontSizeDescription), Order = 205)]
     public FilterInt TextSize { get; set; } = new(false);
+
+    /// <summary>
+    /// Color of the level labels on the chart. <see langword="null"/> means "Auto": each label takes the color of its line,
+    /// as before the setting existed, so templates and workspaces saved without it read as Auto.
+    /// The price on the price scale is not affected.
+    /// </summary>
+    [Tab(TabName = nameof(Strings.Visualization), TabOrder = 1, ResourceType = typeof(Strings))]
+    [Display(ResourceType = typeof(Strings), Name = nameof(Strings.TextColor), GroupName = nameof(Strings.Show),
+        Description = nameof(Strings.DailyLinesTextColorDescription), Order = 207)]
+    public CrossColor? TextColor { get; set; }
 
     [Tab(TabName = nameof(Strings.Visualization), TabOrder = 1, ResourceType = typeof(Strings))]
     [Display(ResourceType = typeof(Strings), Name = nameof(Strings.ShowPriceLabels), GroupName = nameof(Strings.Show),
@@ -363,6 +381,14 @@ public class DailyLines : Indicator
 
 		FilterStartTime.PropertyChanged += OnFilterPropertyChanged;
 		FilterEndTime.PropertyChanged += OnFilterPropertyChanged;
+		TimeAnchorFilter.PropertyChanged += (_, e) =>
+		{
+			if (e.PropertyName == nameof(FilterEnum<SessionTimeAnchors>.Value) && _customSession)
+			{
+				RecalculateValues();
+				RedrawChart();
+			}
+		};
 		TextSize.PropertyChanged += OnFilterPropertyChanged;
 
 		TextSize.Enabled = ShowText;
@@ -458,8 +484,8 @@ public class DailyLines : Indicator
 
 		var candle = GetCandle(bar);
 
-		var startTime = candle.Time.Add(InstrumentInfo.TimeZoneOffset).TimeOfDay;
-		var endTime = candle.LastTime.Add(InstrumentInfo.TimeZoneOffset).TimeOfDay;
+		var startTime = InstrumentInfo.GetAnchoredTime(candle.Time, TimeAnchorFilter.Value).TimeOfDay;
+		var endTime = InstrumentInfo.GetAnchoredTime(candle.LastTime, TimeAnchorFilter.Value).TimeOfDay;
 
 		// Phase 2: Check if custom session start time falls within this bar
 		bool isNewCustomSession;
@@ -487,8 +513,8 @@ public class DailyLines : Indicator
 			{
 				// Check if custom start time falls in the gap between previous bar and current bar
 				var prevCandle = GetCandle(bar - 1);
-				startTime = prevCandle.LastTime.Add(InstrumentInfo.TimeZoneOffset).TimeOfDay;
-				endTime = candle.Time.Add(InstrumentInfo.TimeZoneOffset).TimeOfDay;
+				startTime = InstrumentInfo.GetAnchoredTime(prevCandle.LastTime, TimeAnchorFilter.Value).TimeOfDay;
+				endTime = InstrumentInfo.GetAnchoredTime(candle.Time, TimeAnchorFilter.Value).TimeOfDay;
 
 				if (startTime <= endTime)
 					isNewCustomSession = FilterStartTime.Value >= startTime && FilterStartTime.Value <= endTime;
@@ -596,6 +622,13 @@ public class DailyLines : Indicator
 
 	#region Private methods
 
+	// PLAT-907: settings saved by older builds have no anchor and were made in the chart time.
+	[OnDeserializing]
+	private void OnDeserializing(StreamingContext context)
+	{
+		TimeAnchorFilter?.SetValueSilently(SessionTimeAnchors.ChartTime);
+	}
+
 	private bool InsideSession(int bar)
 	{
 		if (!CustomSession)
@@ -609,8 +642,8 @@ public class DailyLines : Indicator
 		var sessionStart = FilterStartTime.Value;
 		var sessionEnd = FilterEndTime.Value;
 
-		var startTime = candle.Time.Add(InstrumentInfo.TimeZoneOffset).TimeOfDay;
-		var endTime = candle.LastTime.Add(InstrumentInfo.TimeZoneOffset).TimeOfDay;
+		var startTime = InstrumentInfo.GetAnchoredTime(candle.Time, TimeAnchorFilter.Value).TimeOfDay;
+		var endTime = InstrumentInfo.GetAnchoredTime(candle.LastTime, TimeAnchorFilter.Value).TimeOfDay;
 
 		if (sessionStart < sessionEnd)
 		{
@@ -650,7 +683,10 @@ public class DailyLines : Indicator
 			RedrawChart();
 		}
 		else if (sender.Equals(TextSize))
+		{
 			_fontSetting.Size = TextSize.Value;
+			RedrawChart();
+		}
 	}
 
 	private void DrawString(RenderContext context, RenderFont font, string renderText, int yPrice, Color color)
@@ -697,7 +733,7 @@ public class DailyLines : Indicator
 		var renderText = string.IsNullOrEmpty(text) ? $"{periodStr} {ohlc}" : text;
 
 		if (ShowText)
-			DrawString(context, _fontSetting.RenderObject, renderText, y - offset, pen.RenderObject.Color);
+			DrawString(context, _fontSetting.RenderObject, renderText, y - offset, TextColor?.Convert() ?? pen.RenderObject.Color);
 
 		if (ShowPrice)
 		{

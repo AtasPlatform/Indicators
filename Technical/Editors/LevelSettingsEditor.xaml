@@ -20,10 +20,13 @@
         </Grid.ColumnDefinitions>
 
         <!-- Enabled checkbox -->
-        <CheckBox Grid.Column="0" 
+        <!-- The platform supplies the style so the check box looks like the bool cells of its property grid;
+             without the resource (another host) the default style stays. -->
+        <CheckBox Grid.Column="0"
+                  Style="{DynamicResource PropertyGridCheckBoxStyle}"
                   IsChecked="{Binding Enabled}"
                   VerticalAlignment="Center"
-                  Margin="0,0,8,0" />
+                  Margin="3,0,8,0" />
 
         <!-- Visual representation -->
         <Border Grid.Column="1" 

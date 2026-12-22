@@ -6,6 +6,7 @@ using System.ComponentModel;
 using System.ComponentModel.DataAnnotations;
 using System.Drawing;
 using System.Linq;
+using System.Threading;
 
 using ATAS.DataFeedsCore;
 
@@ -40,6 +41,11 @@ public class ImbalanceRatio : Indicator, IBidAskVolumeDependent
 	// PLAT-5080: the volume thresholds may be set in money; persisted as the old numbers plus the exact values and the money scalars
 	private ATAS.Indicators.VolumeFilter _minimumDifference;
 	private PriceSelectionDataSeries _renderSeries = new("RenderSeries", Strings.ImbalanceRange) { IsHidden = true };
+
+	// Imbalance rows per bar for the render thread: OnRender must not enumerate the price selection lists
+	// that OnCalculate clears and refills on every tick (AVA-1396). Buy rows are in the high half of an item and
+	// sell rows in the low one, so a bar is read and written at once. Only the calculation replaces the array.
+	private volatile long[] _rowCounts = [];
 	private Color _sellColor = Color.Red;
 	private Color _textColor = Color.White;
 	private int _transparency = 50;
@@ -256,16 +262,23 @@ public class ImbalanceRatio : Indicator, IBidAskVolumeDependent
 	    _textColor = ChartInfo.ColorsStore.FootprintMaximumVolumeTextColor;
     }
 
+	// not in OnCalculate at bar 0: a chart with a single candle recalculates bar 0 on every tick
+	protected override void OnRecalculate()
+	{
+		_rowCounts = new long[CurrentBar];
+	}
+
 	protected override void OnRender(RenderContext context, DrawingLayouts layout)
 	{
 		var barWidth = Math.Max(1, ChartInfo.GetXByBar(1) - ChartInfo.GetXByBar(0));
 		var priceHeight = Math.Max(1, ChartInfo.GetYByPrice(0) - ChartInfo.GetYByPrice(InstrumentInfo.TickSize));
 
+		var rowCounts = _rowCounts;
+
 		for (var i = FirstVisibleBarNumber; i <= LastVisibleBarNumber; i++)
 		{
 			var candle = GetCandle(i);
-			var buyRows = _renderSeries[i].Count(x => (OrderDirections)x.Context == OrderDirections.Buy);
-			var sellRows = _renderSeries[i].Count(x => (OrderDirections)x.Context == OrderDirections.Sell);
+			var rows = i < rowCounts.Length ? Volatile.Read(ref rowCounts[i]) : 0;
 
 			var y = ChartInfo.GetYByPrice(
 				candle.Delta >= 0
@@ -278,7 +291,7 @@ public class ImbalanceRatio : Indicator, IBidAskVolumeDependent
 			var rect = new Rectangle(ChartInfo.GetXByBar(i), y, barWidth, priceHeight);
 			context.FillRectangle(candle.Delta >= 0 ? _buyColor : _sellColor, rect);
 
-			var renderText = $"{buyRows}x{sellRows}";
+			var renderText = $"{(int)(rows >> 32)}x{(int)rows}";
 			var font = GetFittingFont(context, renderText, rect.Size);
 
 			if (font is not null)
@@ -290,6 +303,9 @@ public class ImbalanceRatio : Indicator, IBidAskVolumeDependent
 	{
 		var candle = GetCandle(bar);
 		_renderSeries[bar].Clear();
+
+		var buyRows = 0;
+		var sellRows = 0;
 
 		// Diagonal comparison matching the footprint Bid/Ask imbalance logic:
 		// ask at the upper level vs bid one tick below. A missing level counts as zero,
@@ -310,11 +326,19 @@ public class ImbalanceRatio : Indicator, IBidAskVolumeDependent
 				continue;
 
 			if (_volumeFilter.Compare(ask, price) >= 0 && (bid == 0 || ask / bid > _imbalanceRatio))
+			{
 				AddImbalance(bar, price, OrderDirections.Buy);
+				buyRows++;
+			}
 
 			if (_volumeFilter.Compare(bid, price - InstrumentInfo.TickSize) >= 0 && (ask == 0 || bid / ask > _imbalanceRatio))
+			{
 				AddImbalance(bar, price - InstrumentInfo.TickSize, OrderDirections.Sell);
+				sellRows++;
+			}
 		}
+
+		SetRowCounts(bar, buyRows, sellRows);
 	}
 
 	#endregion
@@ -326,6 +350,19 @@ public class ImbalanceRatio : Indicator, IBidAskVolumeDependent
 		// binding the instrument valuation is not an edit
 		if (property != nameof(ATAS.Indicators.VolumeFilter.Valuation))
 			RecalculateValues();
+	}
+
+	private void SetRowCounts(int bar, int buyRows, int sellRows)
+	{
+		var rowCounts = _rowCounts;
+
+		if (bar >= rowCounts.Length)
+		{
+			Array.Resize(ref rowCounts, Math.Max(bar + 1, rowCounts.Length + rowCounts.Length / 2 + 16));
+			_rowCounts = rowCounts;
+		}
+
+		Volatile.Write(ref rowCounts[bar], ((long)buyRows << 32) | (uint)sellRows);
 	}
 
 	private void AddImbalance(int bar, decimal price, OrderDirections direction)

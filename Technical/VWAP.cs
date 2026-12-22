@@ -1,16 +1,18 @@
 namespace ATAS.Indicators.Technical;
 
+using ATAS.Indicators.Technical.Extensions;
 using OFT.Attributes;
 using OFT.Localization;
 using System;
 using System.ComponentModel;
 using System.ComponentModel.DataAnnotations;
+using System.Runtime.Serialization;
 
 [DisplayName("VWAP/TWAP")]
 [Category(IndicatorCategories.VolumeOrderFlow)]
 [Display(ResourceType = typeof(Strings), Description = nameof(Strings.VWAPDescription))]
 [HelpLink("https://help.atas.net/support/solutions/articles/72000602503")]
-public class VWAP : Indicator, IBidAskVolumeDependent
+public class VWAP : Indicator, IBidAskVolumeDependent, ISessionTimeAnchorIndicator
 {
     #region Nested types
 
@@ -195,6 +197,8 @@ public class VWAP : Indicator, IBidAskVolumeDependent
         Width = 5
     };
 
+    // Custom period only: the VWAP of the last bar inside the window, carried over the bars outside it.
+    private readonly ValueDataSeries _lastInsideValue = new("lastInsideValue");
     private readonly ValueDataSeries _sumSrcSrcVol = new("sumSrcSrcVol");
     private readonly ValueDataSeries _totalVolToClose = new("volToClose");
     private readonly ValueDataSeries _totalVolume = new("totalVolume");
@@ -228,6 +232,7 @@ public class VWAP : Indicator, IBidAskVolumeDependent
     private bool _vWAPOnly = true;
     private FilterTimeSpan _customSessionStartFilter;
     private FilterTimeSpan _customSessionEndFilter;
+    private FilterEnum<SessionTimeAnchors> _timeAnchorFilter;
 
     #endregion
 
@@ -346,7 +351,7 @@ public class VWAP : Indicator, IBidAskVolumeDependent
         set
         {
             _periodType = value;
-            CustomSessionStartFilter.Enabled = CustomSessionEndFilter.Enabled = value == VWAPPeriodType.Custom;
+            CustomSessionStartFilter.Enabled = CustomSessionEndFilter.Enabled = TimeAnchorFilter.Enabled = value == VWAPPeriodType.Custom;
             RecalculateValues();
         }
     }
@@ -456,6 +461,20 @@ public class VWAP : Indicator, IBidAskVolumeDependent
         set => _customSessionEndFilter.Value = value;
     }
 
+    [Display(ResourceType = typeof(Strings), Name = nameof(Strings.SessionTimeAnchor), GroupName = nameof(Strings.Settings), Description = nameof(Strings.SessionTimeAnchorDescription), Order = 85)]
+    [Tab(TabName = nameof(Strings.Data), TabOrder = 0, ResourceType = typeof(Strings))]
+    public FilterEnum<SessionTimeAnchors> TimeAnchorFilter
+    {
+        get => _timeAnchorFilter;
+        set => SetTrackedProperty(ref _timeAnchorFilter, value, propName =>
+        {
+            if (propName == nameof(FilterEnum<SessionTimeAnchors>.Value))
+                RecalculateValues();
+        });
+    }
+
+    SessionTimeAnchors? ISessionTimeAnchorIndicator.TimeAnchor => _timeAnchorFilter is { Enabled: true } filter ? filter.Value : null;
+
     [Display(ResourceType = typeof(Strings), GroupName = nameof(Strings.Calculation), Name = nameof(Strings.DaysLookBack), Order = int.MaxValue, Description = nameof(Strings.DaysLookBackDescription))]
     [Tab(TabName = nameof(Strings.Data), TabOrder = 0, ResourceType = typeof(Strings))]
     [Range(0, 1000)]
@@ -541,7 +560,9 @@ public class VWAP : Indicator, IBidAskVolumeDependent
 
         CustomSessionStartFilter = new FilterTimeSpan(false);
         CustomSessionEndFilter = new FilterTimeSpan(false) { Value = new TimeSpan(23, 59, 59) };
-        CustomSessionStartFilter.Enabled = CustomSessionEndFilter.Enabled = _periodType == VWAPPeriodType.Custom;
+        // PLAT-907: a new indicator anchors its session to the exchange time (product, 17.12.2026); OnDeserializing keeps the chart time of settings saved without the anchor.
+        TimeAnchorFilter = new FilterEnum<SessionTimeAnchors>(false) { Value = SessionTimeAnchors.ExchangeTime };
+        CustomSessionStartFilter.Enabled = CustomSessionEndFilter.Enabled = TimeAnchorFilter.Enabled = _periodType == VWAPPeriodType.Custom;
 
         ResetOnSessionFilter.PropertyChanged += ResetOnSessionFilter_PropertyChanged;
     }
@@ -595,6 +616,7 @@ public class VWAP : Indicator, IBidAskVolumeDependent
             DataSeries.ForEach(x => x.Clear());
             _totalVolToClose.Clear();
             _totalVolume.Clear();
+            _lastInsideValue.Clear();
 
             if (_userCalculation && SavePointFilter.Enabled && SavePointFilter.Value)
             {
@@ -645,6 +667,8 @@ public class VWAP : Indicator, IBidAskVolumeDependent
 
         if (Type is VWAPPeriodType.Custom && !InsideSession(bar))
         {
+            _lastInsideValue[bar] = bar > _targetBar ? _lastInsideValue[bar - 1] : 0;
+
             DataSeries.ForEach(x =>
             {
                 if (x is ValueDataSeries series)
@@ -705,6 +729,7 @@ public class VWAP : Indicator, IBidAskVolumeDependent
                     _lower[bar] = _upper1[bar] = _lower1[bar] = _upper2[bar] = _lower2[bar] = volume == 0 ? 0 : typical;
             }
 
+            _lastInsideValue[bar] = _vwapTwap[bar];
 
             return;
         }
@@ -824,6 +849,7 @@ public class VWAP : Indicator, IBidAskVolumeDependent
         _lower2[bar] = currentValue - std2;
 
         SetBackgroundValues(bar, currentValue);
+        _lastInsideValue[bar] = currentValue;
 
         if (bar == 0)
             return;
@@ -833,6 +859,10 @@ public class VWAP : Indicator, IBidAskVolumeDependent
 
         if (needReset)
         {
+            // Bars outside the custom window keep a zero value, so the previous period ended on its last bar inside the window.
+            if (Type is VWAPPeriodType.Custom)
+                lastValue = _lastInsideValue[bar - 1];
+
             if (lastValue < currentValue)
                 _prevPosValueSeries[bar] = lastValue;
             else
@@ -860,6 +890,13 @@ public class VWAP : Indicator, IBidAskVolumeDependent
     #endregion
 
     #region Private methods
+
+    // PLAT-907: settings saved by older builds have no anchor and were made in the chart time.
+    [OnDeserializing]
+    private void OnDeserializing(StreamingContext context)
+    {
+        _timeAnchorFilter?.SetValueSilently(SessionTimeAnchors.ChartTime);
+    }
 
     private static long PeriodNumber(DateTime time, TimeSpan period) => time.Ticks / period.Ticks;
 
@@ -969,28 +1006,21 @@ public class VWAP : Indicator, IBidAskVolumeDependent
     private bool IsNewCustomSession(int bar)
     {
         var currentBar = GetCandle(bar);
-        var offset = InstrumentInfo.TimeZoneOffset;
-        var endTime = currentBar.LastTime.Add(offset);
-        var sessionStart = endTime.Date.Add(_customSessionStartFilter.Value);
+        var anchor = TimeAnchorFilter.Value;
 
-        if (sessionStart > endTime)
-            sessionStart = sessionStart.AddDays(-1);
+        DateTime? prevEndTime = bar > 0 ? InstrumentInfo.GetAnchoredTime(GetCandle(bar - 1).LastTime, anchor) : null;
+        var startTime = InstrumentInfo.GetAnchoredTime(currentBar.Time, anchor);
+        var endTime = InstrumentInfo.GetAnchoredTime(currentBar.LastTime, anchor);
 
-        // The first loaded candle must contain the boundary to be a complete period.
-        // Later candles reset when the boundary was crossed, including data gaps.
-        if (bar == 0)
-            return currentBar.Time.Add(offset) <= sessionStart;
-
-        // A boundary already reached by the previous candle belongs to that candle.
-        return GetCandle(bar - 1).LastTime.Add(offset) < sessionStart;
+        return CustomSessionExtensions.IsSessionStartCrossed(prevEndTime, startTime, endTime, _customSessionStartFilter.Value);
     }
 
     private bool InsideSession(int bar)
     {
         var currentBar = GetCandle(bar);
 
-        var startTime = currentBar.Time.Add(InstrumentInfo.TimeZoneOffset);
-        var endTime = currentBar.LastTime.Add(InstrumentInfo.TimeZoneOffset);
+        var startTime = InstrumentInfo.GetAnchoredTime(currentBar.Time, TimeAnchorFilter.Value);
+        var endTime = InstrumentInfo.GetAnchoredTime(currentBar.LastTime, TimeAnchorFilter.Value);
 
         var customSessionStart = _customSessionStartFilter.Value;
         var customSessionEnd = _customSessionEndFilter.Value;

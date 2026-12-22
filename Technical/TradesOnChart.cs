@@ -51,7 +51,7 @@ public class TradesOnChart : Indicator
 			OpenTime = trade.OpenTime;
 			CloseTime = trade.CloseTime;
 			Volume = Math.Abs(trade.OpenVolume);
-			Security = trade.Security.Code;
+			Security = trade.Security?.Code ?? trade.SecurityCode ?? trade.SecurityId ?? string.Empty;
 		}
     }
 
@@ -347,8 +347,8 @@ public class TradesOnChart : Indicator
         var cornerRadius = 3;
 
         var direction = trade.Direction == OrderDirections.Buy ? "Long" : "Short";
-        var openTime = trade.OpenTime.Add(InstrumentInfo.TimeZoneOffset);
-        var closeTime = trade.CloseTime.Add(InstrumentInfo.TimeZoneOffset);
+        var openTime = InstrumentInfo.ToChartTime(trade.OpenTime);
+        var closeTime = InstrumentInfo.ToChartTime(trade.CloseTime);
 
         var topText = $"{direction} {trade.Volume} {trade.Security}{Environment.NewLine}{Environment.NewLine}" +
                       $"Entry\t:  {ChartInfo.GetPriceString(trade.OpenPrice)}  {openTime:dd MMM HH:mm:ss}{Environment.NewLine}" +
@@ -513,14 +513,13 @@ public class TradesOnChart : Indicator
 
     private void AddHistoryMyTrade()
     {
-	    if (TradingManager?.Portfolio == null || TradingManager?.Security == null)
+	    // The selection is read once: the chart loads on a background thread and the trading manager can drop it meanwhile.
+	    if (TradingManager?.Portfolio?.AccountID is not { } accountId || TradingManager?.Security?.SecurityId is not { } securityId)
             return;
 
 	    var allTrades = _statistics?
             .HistoryMyTrades
-		    .Where(t =>
-                t.AccountID == TradingManager.Portfolio.AccountID &&
-                t.Security.SecurityId.Equals(TradingManager.Security.SecurityId, StringComparison.InvariantCultureIgnoreCase)) ?? [];
+		    .Where(t => IsChartTrade(t, accountId, securityId)) ?? [];
 
 	    foreach (var trade in allTrades)
             CreateTradePair(trade);
@@ -528,12 +527,19 @@ public class TradesOnChart : Indicator
 
     private void OnTradeAdded(HistoryMyTrade trade)
     {
-	    if (TradingManager?.Portfolio == null || TradingManager?.Security == null)
+	    if (TradingManager?.Portfolio?.AccountID is not { } accountId || TradingManager?.Security?.SecurityId is not { } securityId)
 		    return;
 
-        if (trade.AccountID == TradingManager.Portfolio.AccountID &&
-            trade.Security.SecurityId.Equals(TradingManager.Security.SecurityId, StringComparison.InvariantCultureIgnoreCase))
+        if (IsChartTrade(trade, accountId, securityId))
 		    CreateTradePair(trade);
+    }
+
+    // A stored trade keeps the security ID even when its security is not resolved, so the ID is compared, not the security object.
+    private static bool IsChartTrade(HistoryMyTrade? trade, string accountId, string securityId)
+    {
+	    return trade is not null &&
+	        trade.AccountID == accountId &&
+	        string.Equals(trade.Security?.SecurityId ?? trade.SecurityId, securityId, StringComparison.InvariantCultureIgnoreCase);
     }
 
     private void CreateTradePair(HistoryMyTrade trade)

@@ -1136,6 +1136,12 @@ public class OHLCPlus : Indicator, IBidAskVolumeDependent
         if (ChartInfo is null || InstrumentInfo is null)
             return;
 
+        // Right after a workspace restore the chart can render before its layout pass,
+        // with an empty or negative region: there is nowhere to place lines and names yet
+        var region = ChartInfo.PriceChartContainer.Region;
+        if (region.Width <= 0 || region.Height <= 0)
+            return;
+
         // Draw names after all lines, and arrange names across periods together.
         var labels = new List<LabelData>();
         RenderLevelGroup(context, labels, "d", DayOpenLevel, DayHighLevel, DayLowLevel, DayCloseLevel, DayEquilibriumLevel, DayPOCLevel, DayVWAPLevel, DayVAHLevel, DayVALLevel);

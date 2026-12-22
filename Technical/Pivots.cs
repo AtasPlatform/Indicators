@@ -4,6 +4,7 @@ namespace ATAS.Indicators.Technical
 	using System.Collections.Generic;
 	using System.ComponentModel;
 	using System.ComponentModel.DataAnnotations;
+	using System.Runtime.Serialization;
 
 	using ATAS.Indicators.Drawing;
 
@@ -17,7 +18,7 @@ namespace ATAS.Indicators.Technical
     [DisplayName("Pivots")]
     [Display(ResourceType = typeof(Strings), Description = nameof(Strings.PivotsDescription))]
     [HelpLink("https://help.atas.net/support/solutions/articles/72000602446")]
-    public class Pivots : Indicator
+    public class Pivots : Indicator, ISessionTimeAnchorIndicator
     {
         #region Nested types
 
@@ -206,6 +207,8 @@ namespace ATAS.Indicators.Technical
 
         private TextLocation _textLocation;
         private bool _useCustomSession;
+        // PLAT-907: a new indicator anchors its session to the exchange time (product, 17.12.2026); OnDeserializing keeps the chart time of settings saved without the anchor.
+        private SessionTimeAnchors _timeAnchor = SessionTimeAnchors.ExchangeTime;
         private Formula _formula = Formula.HighLow;
 
         #endregion
@@ -254,11 +257,13 @@ namespace ATAS.Indicators.Technical
             {
                 _useCustomSession = value;
                 RecalculateValues();
+                RaisePropertyChanged(nameof(UseCustomSession));
             }
         }
 
         [Display(ResourceType = typeof(Strings), Name = nameof(Strings.SessionBegin), GroupName = nameof(Strings.CustomSession), Description = nameof(Strings.SessionBeginDescription), Order = 30)]
         [Mask(MaskTypes.DateTimeAdvancingCaret, "HH:mm:ss")]
+        [EnabledWhen(nameof(UseCustomSession), true)]
         public TimeSpan SessionBegin
         {
             get => _sessionBegin;
@@ -271,6 +276,7 @@ namespace ATAS.Indicators.Technical
 
         [Display(ResourceType = typeof(Strings), Name = nameof(Strings.SessionEnd), GroupName = nameof(Strings.CustomSession), Description = nameof(Strings.SessionEndDescription), Order = 40)]
         [Mask(MaskTypes.DateTimeAdvancingCaret, "HH:mm:ss")]
+        [EnabledWhen(nameof(UseCustomSession), true)]
         public TimeSpan SessionEnd
         {
             get => _sessionEnd;
@@ -280,6 +286,22 @@ namespace ATAS.Indicators.Technical
                 RecalculateValues();
             }
         }
+
+        [Display(ResourceType = typeof(Strings), Name = nameof(Strings.SessionTimeAnchor), GroupName = nameof(Strings.CustomSession), Description = nameof(Strings.SessionTimeAnchorDescription), Order = 45)]
+        [EnabledWhen(nameof(UseCustomSession), true)]
+        public SessionTimeAnchors TimeAnchor
+        {
+            get => _timeAnchor;
+            set
+            {
+                _timeAnchor = value;
+
+                if (_useCustomSession)
+                    RecalculateValues();
+            }
+        }
+
+        SessionTimeAnchors? ISessionTimeAnchorIndicator.TimeAnchor => UseCustomSession ? TimeAnchor : null;
 
         #endregion
 
@@ -519,6 +541,13 @@ namespace ATAS.Indicators.Technical
 
         #region Private methods
 
+        // PLAT-907: settings saved by older builds have no anchor and were made in the chart time.
+        [OnDeserializing]
+        private void OnDeserializing(StreamingContext context)
+        {
+            _timeAnchor = SessionTimeAnchors.ChartTime;
+        }
+
         // A bar belongs to the custom session when its data interval [Time, LastTime]
         // overlaps the session window: it either starts inside the window or the window
         // opens somewhere within the bar (on timeframes whose grid is not aligned with
@@ -527,14 +556,13 @@ namespace ATAS.Indicators.Technical
         // timeframe, which produces different pivot values on different timeframes.
         private bool InsideSession(int bar)
         {
-            var offset = InstrumentInfo.TimeZoneOffset;
             var candle = GetCandle(bar);
-            var start = candle.Time.Add(offset);
+            var start = InstrumentInfo.GetAnchoredTime(candle.Time, TimeAnchor);
 
             if (IsInCustomSession(start.TimeOfDay))
                 return true;
 
-            return ContainsTimeOfDay(start, candle.LastTime.Add(offset), _sessionBegin);
+            return ContainsTimeOfDay(start, InstrumentInfo.GetAnchoredTime(candle.LastTime, TimeAnchor), _sessionBegin);
         }
 
         // The window is half-open [SessionBegin, SessionEnd) so that a bar starting
@@ -630,7 +658,7 @@ namespace ATAS.Indicators.Technical
             if (!UseCustomSession)
                 return DataProvider?.GetCustomStartTime(time, period) ?? GetBeginTime(time, 240);
 
-            var localTime = time.Add(InstrumentInfo.TimeZoneOffset);
+            var localTime = InstrumentInfo.GetAnchoredTime(time, TimeAnchor);
             var sessionStart = localTime.Date.Add(_sessionBegin);
 
             if (localTime < sessionStart)
@@ -659,7 +687,7 @@ namespace ATAS.Indicators.Technical
                         // it: it opens exactly at the session start or outside the
                         // session window (the session then opens at bar 0 or later,
                         // possibly in the middle of it on coarse timeframes).
-                        var timeOfDay = time.Add(InstrumentInfo.TimeZoneOffset).TimeOfDay;
+                        var timeOfDay = InstrumentInfo.GetAnchoredTime(time, TimeAnchor).TimeOfDay;
                         return timeOfDay == _sessionBegin || !IsInCustomSession(timeOfDay);
                     case Period.Weekly:
                     case Period.Monthly:
@@ -811,9 +839,8 @@ namespace ATAS.Indicators.Technical
             if (!InsideSession(bar))
                 return false;
 
-            var offset = InstrumentInfo.TimeZoneOffset;
-            var end = GetCandle(bar).LastTime.Add(offset);
-            var prevEnd = GetCandle(bar - 1).LastTime.Add(offset);
+            var end = InstrumentInfo.GetAnchoredTime(GetCandle(bar).LastTime, TimeAnchor);
+            var prevEnd = InstrumentInfo.GetAnchoredTime(GetCandle(bar - 1).LastTime, TimeAnchor);
 
             return ContainsTimeOfDay(prevEnd, end, _sessionBegin);
         }

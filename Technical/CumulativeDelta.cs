@@ -1,5 +1,6 @@
 namespace ATAS.Indicators.Technical;
 
+using ATAS.Indicators.Technical.Extensions;
 using System;
 using System.ComponentModel;
 using System.ComponentModel.DataAnnotations;
@@ -17,7 +18,7 @@ using Color = System.Drawing.Color;
 [Category(IndicatorCategories.VolumeOrderFlow)]
 [Display(ResourceType = typeof(Strings), Description = nameof(Strings.CumulativeDeltaDescription))]
 [HelpLink("https://help.atas.net/support/solutions/articles/72000602360-cumulative-volume-delta")]
-public class CumulativeDelta : Indicator, IBidAskVolumeDependent
+public class CumulativeDelta : Indicator, IBidAskVolumeDependent, ISessionTimeAnchorIndicator
 {
     #region Nested types
 
@@ -81,6 +82,8 @@ public class CumulativeDelta : Indicator, IBidAskVolumeDependent
     // PLAT-5080: the alert threshold may be set in money; persisted as the old number plus the money scalar
     private VolumeFilter _changeSize;
     private TimeSpan _customSessionStart;
+    // PLAT-907: a new indicator anchors its session to the exchange time (product, 17.12.2026); OnDeserializing keeps the chart time of settings saved without the anchor.
+    private SessionTimeAnchors _timeAnchor = SessionTimeAnchors.ExchangeTime;
     private SessionMode _sessionCumDeltaMode = SessionMode.DefaultSession;
     private bool _isVisible = true;
 
@@ -148,11 +151,13 @@ public class CumulativeDelta : Indicator, IBidAskVolumeDependent
         {
             _sessionCumDeltaMode = value;
             RecalculateValues();
+            RaisePropertyChanged(nameof(SessionCumDeltaMode));
         }
     }
 
     [Display(ResourceType = typeof(Strings), Name = nameof(Strings.CustomSessionStart), GroupName = nameof(Strings.Settings), Description = nameof(Strings.CustomSessionStartDescription), Order = 25)]
     [Tab(TabName = nameof(Strings.Data), TabOrder = 0, ResourceType = typeof(Strings))]
+    [EnabledWhen(nameof(SessionCumDeltaMode), SessionMode.CustomSession)]
     public TimeSpan CustomSessionStart
     {
         get => _customSessionStart;
@@ -164,6 +169,23 @@ public class CumulativeDelta : Indicator, IBidAskVolumeDependent
                 RecalculateValues();
         }
     }
+
+    [Display(ResourceType = typeof(Strings), Name = nameof(Strings.SessionTimeAnchor), GroupName = nameof(Strings.Settings), Description = nameof(Strings.SessionTimeAnchorDescription), Order = 27)]
+    [Tab(TabName = nameof(Strings.Data), TabOrder = 0, ResourceType = typeof(Strings))]
+    [EnabledWhen(nameof(SessionCumDeltaMode), SessionMode.CustomSession)]
+    public SessionTimeAnchors TimeAnchor
+    {
+        get => _timeAnchor;
+        set
+        {
+            _timeAnchor = value;
+
+            if (_sessionCumDeltaMode == SessionMode.CustomSession)
+                RecalculateValues();
+        }
+    }
+
+    SessionTimeAnchors? ISessionTimeAnchorIndicator.TimeAnchor => _sessionCumDeltaMode == SessionMode.CustomSession ? TimeAnchor : null;
 
     [Display(ResourceType = typeof(Strings), Name = nameof(Strings.UseScale), GroupName = nameof(Strings.Settings), Description = nameof(Strings.DisplayFromZeroDescription), Order = 30)]
     [Tab(TabName = nameof(Strings.Visualization), TabOrder = 1, ResourceType = typeof(Strings))]
@@ -415,18 +437,11 @@ public class CumulativeDelta : Indicator, IBidAskVolumeDependent
 
     protected override void OnCalculate(int bar, decimal value)
     {
-        var timeZoneOffset = TimeSpan.Zero;
-
-        if (_sessionCumDeltaMode == SessionMode.CustomSession)
+        if (_sessionCumDeltaMode == SessionMode.CustomSession && InstrumentInfo is null)
         {
-            if (InstrumentInfo is not { } instrumentInfo)
-            {
-                // History may arrive before the provider. Wait for the actual session time zone.
-                _recalculatePending = true;
-                return;
-            }
-
-            timeZoneOffset = instrumentInfo.TimeZoneOffset;
+            // History may arrive before the provider. Wait for the actual session time zone.
+            _recalculatePending = true;
+            return;
         }
 
         if (_recalculatePending)
@@ -465,7 +480,7 @@ public class CumulativeDelta : Indicator, IBidAskVolumeDependent
         {
 	        var zero = 0;// LineSeries[0].Value;
 
-            if (CheckStartBar(bar, timeZoneOffset))
+            if (CheckStartBar(bar))
             {
                 _open = zero;
                 _low = zero + candle.MinDelta;
@@ -533,6 +548,13 @@ public class CumulativeDelta : Indicator, IBidAskVolumeDependent
 
     #region Private methods
 
+    // PLAT-907: settings saved by older builds have no anchor and were made in the chart time.
+    [OnDeserializing]
+    private void OnDeserializing(StreamingContext context)
+    {
+        _timeAnchor = SessionTimeAnchors.ChartTime;
+    }
+
     // PLAT-4937: charts and templates saved while the panel was fixed hold DenyToChangePanel = true,
     // which would keep the panel setting hidden for them
     [OnDeserialized]
@@ -548,7 +570,7 @@ public class CumulativeDelta : Indicator, IBidAskVolumeDependent
             RecalculateValues();
     }
 
-    private bool CheckStartBar(int bar, TimeSpan timeZoneOffset)
+    private bool CheckStartBar(int bar)
     {
         switch (_sessionCumDeltaMode)
         {
@@ -563,9 +585,11 @@ public class CumulativeDelta : Indicator, IBidAskVolumeDependent
                 var candle = GetCandle(bar);
                 var prevCandle = GetCandle(bar - 1);
 
-                // Anchor each bar to its session date so midnight and gaps still reset.
-                var sessionOffset = timeZoneOffset - _customSessionStart;
-                return prevCandle.Time.Add(sessionOffset).Date != candle.Time.Add(sessionOffset).Date;
+                return CustomSessionExtensions.IsSessionStartCrossed(
+                    InstrumentInfo.GetAnchoredTime(prevCandle.LastTime, _timeAnchor),
+                    InstrumentInfo.GetAnchoredTime(candle.Time, _timeAnchor),
+                    InstrumentInfo.GetAnchoredTime(candle.LastTime, _timeAnchor),
+                    _customSessionStart);
             default:
                 return false;
         }

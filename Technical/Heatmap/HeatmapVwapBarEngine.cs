@@ -30,12 +30,15 @@ internal sealed class HeatmapVwapBarEngine
 	#region Nested types
 
 	/// <summary>Running sums of a bar and the scalar state after it (the chart's fields).</summary>
+	/// <param name="LastInsideValue">VWAP._lastInsideValue: the value of the last bar inside the custom
+	/// window, carried over the bars outside it (PLAT-5665).</param>
 	private readonly record struct BarState(
 		decimal TotalVolume,
 		decimal TotalVolToClose,
 		decimal SumSrcSrcVol,
 		int ZeroBarAfter,
-		bool CalcStartedAfter);
+		bool CalcStartedAfter,
+		decimal LastInsideValue = 0);
 
 	#endregion
 
@@ -303,7 +306,7 @@ internal sealed class HeatmapVwapBarEngine
 
 		if (period is VWAP.VWAPPeriodType.Custom && !InsideSession(bar))
 		{
-			StoreEmpty(HeatmapVwapBarState.OutsideSession);
+			StoreEmpty(HeatmapVwapBarState.OutsideSession, bar > _targetBar ? _states[bar - 1].LastInsideValue : 0);
 			return;
 		}
 
@@ -356,7 +359,7 @@ internal sealed class HeatmapVwapBarEngine
 			{
 				var band = computeBands ? typical : 0;
 
-				Store(new BarState(volume, typical, sumSrcSrcVol, _zeroBar, _calcStarted),
+				Store(new BarState(volume, typical, sumSrcSrcVol, _zeroBar, _calcStarted, typical),
 					new HeatmapVwapBarResult(HeatmapVwapBarState.PeriodStart, typical, band, band, band, band, band, band, 0, 0, 0));
 			}
 			else
@@ -364,7 +367,7 @@ internal sealed class HeatmapVwapBarEngine
 				var value = volume == 0 ? 0 : typical;
 				var band = computeBands ? value : 0;
 
-				Store(new BarState(volume, typical * volume, sumSrcSrcVol, _zeroBar, _calcStarted),
+				Store(new BarState(volume, typical * volume, sumSrcSrcVol, _zeroBar, _calcStarted, value),
 					new HeatmapVwapBarResult(HeatmapVwapBarState.PeriodStart, value, band, band, band, band, band, band, 0, 0, 0));
 			}
 
@@ -461,6 +464,10 @@ internal sealed class HeatmapVwapBarEngine
 		{
 			if (needReset)
 			{
+				// Bars outside the custom window keep a zero value, so the previous period ended on its last bar inside the window.
+				if (period is VWAP.VWAPPeriodType.Custom)
+					lastValue = _states[bar - 1].LastInsideValue;
+
 				if (lastValue < currentValue)
 					previousUpper = lastValue;
 				else
@@ -481,7 +488,7 @@ internal sealed class HeatmapVwapBarEngine
 			}
 		}
 
-		Store(new BarState(totalVolume, totalVolToClose, sumSrcSrc, _zeroBar, _calcStarted),
+		Store(new BarState(totalVolume, totalVolToClose, sumSrcSrc, _zeroBar, _calcStarted, currentValue),
 			new HeatmapVwapBarResult(
 				needReset ? HeatmapVwapBarState.PeriodStart : HeatmapVwapBarState.Continuation,
 				currentValue,
@@ -521,8 +528,7 @@ internal sealed class HeatmapVwapBarEngine
 	private bool IsNewCustomSession(int bar)
 	{
 		var currentBar = _bars[bar];
-		var offset = _calendar.TimeZoneOffset;
-		var endTime = currentBar.LastTime.Add(offset);
+		var endTime = _calendar.ToChartTime(currentBar.LastTime);
 		var sessionStart = endTime.Date.Add(_settings.CustomSessionStart);
 
 		if (sessionStart > endTime)
@@ -531,20 +537,18 @@ internal sealed class HeatmapVwapBarEngine
 		// The first loaded candle must contain the boundary to be a complete period.
 		// Later candles reset when the boundary was crossed, including data gaps.
 		if (bar == 0)
-			return currentBar.Time.Add(offset) <= sessionStart;
+			return _calendar.ToChartTime(currentBar.Time) <= sessionStart;
 
 		// A boundary already reached by the previous candle belongs to that candle.
-		return _bars[bar - 1].LastTime.Add(offset) < sessionStart;
+		return _calendar.ToChartTime(_bars[bar - 1].LastTime) < sessionStart;
 	}
 
 	// VWAP.InsideSession.
 	private bool InsideSession(int bar)
 	{
 		var currentBar = _bars[bar];
-		var offset = _calendar.TimeZoneOffset;
-
-		var startTime = currentBar.Time.Add(offset);
-		var endTime = currentBar.LastTime.Add(offset);
+		var startTime = _calendar.ToChartTime(currentBar.Time);
+		var endTime = _calendar.ToChartTime(currentBar.LastTime);
 
 		var customSessionStart = _settings.CustomSessionStart;
 		var customSessionEnd = _settings.CustomSessionEnd;
@@ -562,8 +566,8 @@ internal sealed class HeatmapVwapBarEngine
 			(startTime.TimeOfDay <= customSessionEnd && endTime.TimeOfDay >= customSessionStart);
 	}
 
-	private void StoreEmpty(HeatmapVwapBarState state) =>
-		Store(new BarState(0, 0, 0, _zeroBar, _calcStarted), new HeatmapVwapBarResult { State = state });
+	private void StoreEmpty(HeatmapVwapBarState state, decimal lastInsideValue = 0) =>
+		Store(new BarState(0, 0, 0, _zeroBar, _calcStarted, lastInsideValue), new HeatmapVwapBarResult { State = state });
 
 	private void Store(in BarState state, in HeatmapVwapBarResult result)
 	{

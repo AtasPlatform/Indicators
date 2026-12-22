@@ -3,6 +3,7 @@ namespace ATAS.Indicators.Technical;
 using System;
 using System.ComponentModel;
 using System.ComponentModel.DataAnnotations;
+using System.Runtime.Serialization;
 
 using ATAS.Indicators.Drawing;
 
@@ -13,7 +14,7 @@ using OFT.Localization;
 [DisplayName("Bar's Volume Filter")]
 [Display(ResourceType = typeof(Strings), Description = nameof(Strings.BarVolumeFilterDescription))]
 [HelpLink("https://help.atas.net/support/solutions/articles/72000602326")]
-public class BarVolumeFilter : Indicator, IBidAskVolumeDependent
+public class BarVolumeFilter : Indicator, IBidAskVolumeDependent, ISessionTimeAnchorIndicator
 {
 	#region Nested types
 
@@ -45,6 +46,8 @@ public class BarVolumeFilter : Indicator, IBidAskVolumeDependent
 	private TimeSpan _startTime;
 	private int _targetBar;
 	private bool _timeFilterEnabled;
+	// PLAT-907: a new indicator anchors its session to the exchange time (product, 17.12.2026); OnDeserializing keeps the chart time of settings saved without the anchor.
+	private SessionTimeAnchors _timeAnchor = SessionTimeAnchors.ExchangeTime;
 	private VolumeType _volumeType;
 
     #endregion
@@ -112,10 +115,12 @@ public class BarVolumeFilter : Indicator, IBidAskVolumeDependent
 		{
 			_timeFilterEnabled = value;
 			RecalculateValues();
+			RaisePropertyChanged(nameof(TimeFilterEnabled));
 		}
 	}
 
 	[Display(ResourceType = typeof(Strings), GroupName = nameof(Strings.TimeFilter), Name = nameof(Strings.StartTime), Description = nameof(Strings.StartTimeFilterDescription), Order = 110)]
+	[EnabledWhen(nameof(TimeFilterEnabled), true)]
 	public TimeSpan StartTime
 	{
 		get => _startTime;
@@ -127,6 +132,7 @@ public class BarVolumeFilter : Indicator, IBidAskVolumeDependent
 	}
 
 	[Display(ResourceType = typeof(Strings), GroupName = nameof(Strings.TimeFilter), Name = nameof(Strings.EndTime), Description = nameof(Strings.EndTimeFilterDescription), Order = 120)]
+	[EnabledWhen(nameof(TimeFilterEnabled), true)]
 	public TimeSpan EndTime
 	{
 		get => _endTime;
@@ -136,6 +142,22 @@ public class BarVolumeFilter : Indicator, IBidAskVolumeDependent
 			RecalculateValues();
 		}
 	}
+
+	[Display(ResourceType = typeof(Strings), GroupName = nameof(Strings.TimeFilter), Name = nameof(Strings.SessionTimeAnchor), Description = nameof(Strings.SessionTimeAnchorDescription), Order = 125)]
+	[EnabledWhen(nameof(TimeFilterEnabled), true)]
+	public SessionTimeAnchors TimeAnchor
+	{
+		get => _timeAnchor;
+		set
+		{
+			_timeAnchor = value;
+
+			if (_timeFilterEnabled)
+				RecalculateValues();
+		}
+	}
+
+	SessionTimeAnchors? ISessionTimeAnchorIndicator.TimeAnchor => TimeFilterEnabled ? TimeAnchor : null;
 
 	#endregion
 
@@ -205,8 +227,8 @@ public class BarVolumeFilter : Indicator, IBidAskVolumeDependent
 
 		if (TimeFilterEnabled && filtered)
 		{
-			var time = candle.Time.Add(InstrumentInfo.TimeZoneOffset).TimeOfDay;
-			var lastTime = candle.LastTime.Add(InstrumentInfo.TimeZoneOffset).TimeOfDay;
+			var time = InstrumentInfo.GetAnchoredTime(candle.Time, TimeAnchor).TimeOfDay;
+			var lastTime = InstrumentInfo.GetAnchoredTime(candle.LastTime, TimeAnchor).TimeOfDay;
 
 			if (StartTime <= EndTime)
 				filtered = (StartTime <= time || StartTime <= lastTime) && time < EndTime;
@@ -237,6 +259,13 @@ public class BarVolumeFilter : Indicator, IBidAskVolumeDependent
 	#endregion
 
 	#region Private methods
+
+	// PLAT-907: settings saved by older builds have no anchor and were made in the chart time.
+	[OnDeserializing]
+	private void OnDeserializing(StreamingContext context)
+	{
+		_timeAnchor = SessionTimeAnchors.ChartTime;
+	}
 
 	// ticks are counts: their thresholds stay numbers
 	private int CompareWithFilter(VolumeFilter filter, decimal value, decimal price)
