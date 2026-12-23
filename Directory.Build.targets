@@ -4,10 +4,9 @@
 	     these projects. Directory.Build.props already stops at the file next to this one. -->
 
 	<!-- A security advisory published for a package we already use must not stop the build: under TreatWarningsAsErrors a new
-	     advisory failed every build overnight without a change in the code. The projects already except NU1903 (high) one by
-	     one; this is the common place, as in OFT\Directory.Build.targets.
-	     Low to high stay visible as warnings, critical (NU1904) is still an error. -->
+	     advisory failed every build overnight without a change in the code. Low and moderate ones (NU1901, NU1902) stay visible as
+	     warnings; high (NU1903) and critical (NU1904) are errors and are fixed by updating the package, not by an exception here. -->
 	<PropertyGroup>
-		<WarningsNotAsErrors>$(WarningsNotAsErrors);NU1901;NU1902;NU1903</WarningsNotAsErrors>
+		<WarningsNotAsErrors>$(WarningsNotAsErrors);NU1901;NU1902</WarningsNotAsErrors>
 	</PropertyGroup>
 </Project>
