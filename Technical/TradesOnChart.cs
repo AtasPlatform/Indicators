@@ -186,18 +186,16 @@ public class TradesOnChart : Indicator
     {
         TradingStatisticsProvider.StatisticsRebuilt -= OnRecalculate;
         TradingStatisticsProvider.RawStatisticsSourceChanged -= OnTradingStatisticsProviderSourceChanged;
-        TradingStatisticsProvider.FilteredStatisticsSourceChanged -= OnTradingStatisticsProviderSourceChanged;
         TradingManager.PortfolioSelected -= TradingManager_PortfolioSelected;
         TradingManager.SecuritySelected -= OnSecuritySelected;
 
-        _statistics?.HistoryMyTrades.Added -= OnTradeAdded;
+        UnsubscribeFromStatistics();
     }
 
     protected override void OnInitialize()
     {
         TradingStatisticsProvider.StatisticsRebuilt += OnRecalculate;
         TradingStatisticsProvider.RawStatisticsSourceChanged += OnTradingStatisticsProviderSourceChanged;
-        TradingStatisticsProvider.FilteredStatisticsSourceChanged += OnTradingStatisticsProviderSourceChanged;
         TradingManager.PortfolioSelected += TradingManager_PortfolioSelected;
         TradingManager.SecuritySelected += OnSecuritySelected;
 
@@ -216,9 +214,9 @@ public class TradesOnChart : Indicator
 
     private void RefreshStatisticsSource(bool forceRecalculate = false)
     {
-        var stat = TradingManager?.Portfolio?.IsReplay() == true
-            ? TradingStatisticsProvider.FilteredStatistics
-            : TradingStatisticsProvider.RawStatistics;
+        // The filtered statistics follow the period of the Statistics module and stay empty until it is opened.
+        // The raw statistics are not filtered, and the provider replaces them with the replay ones during a replay.
+        var stat = TradingStatisticsProvider.RawStatistics;
 
         if (stat == null)
         {
@@ -230,11 +228,11 @@ public class TradesOnChart : Indicator
 
         if (!ReferenceEquals(_statistics, stat))
         {
-            if (_statistics != null)
-                _statistics.HistoryMyTrades.Added -= OnTradeAdded;
+            UnsubscribeFromStatistics();
 
             _statistics = stat;
             _statistics.HistoryMyTrades.Added += OnTradeAdded;
+            _statistics.HistoryMyTrades.Cleared += OnRecalculate;
 
             OnRecalculate();
             return;
@@ -259,7 +257,9 @@ public class TradesOnChart : Indicator
         _profitPen = GetNewPen(_profitColor, _lineWidth, _lineStyle);
         _lossPen = GetNewPen(_lossColor, _lineWidth, _lineStyle);
 
-        _trades.Clear();
+        lock (_trades)
+            _trades.Clear();
+
         AddHistoryMyTrade();
     }
 
@@ -284,7 +284,13 @@ public class TradesOnChart : Indicator
         _labelsAbove.Clear();
         _labelsBelow.Clear();
 
-	    foreach (var trade in _trades)
+        // The statistics add and clear the trades on their own thread.
+        TradeObj[] trades;
+
+        lock (_trades)
+            trades = _trades.ToArray();
+
+	    foreach (var trade in trades)
 	    {
 	        if (trade.OpenBar > LastVisibleBarNumber || trade.CloseBar < FirstVisibleBarNumber)
                 continue;
@@ -506,6 +512,15 @@ public class TradesOnChart : Indicator
 
     #region Private Methods
 
+    private void UnsubscribeFromStatistics()
+    {
+        if (_statistics is null)
+            return;
+
+        _statistics.HistoryMyTrades.Added -= OnTradeAdded;
+        _statistics.HistoryMyTrades.Cleared -= OnRecalculate;
+    }
+
     private void OnSecuritySelected(Security? security)
     {
         OnRecalculate();
@@ -556,7 +571,8 @@ public class TradesOnChart : Indicator
             CloseBar = exitBar,
         };
 
-        _trades.Add(tradeObj);
+        lock (_trades)
+            _trades.Add(tradeObj);
     }
 
     private int GetBarByTime(DateTime time)
