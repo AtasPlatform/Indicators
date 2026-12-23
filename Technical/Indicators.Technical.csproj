@@ -17,7 +17,6 @@
          the web client resolves satellite folders and boot-manifest keys case-sensitively. -->
     <RespectAlreadyAssignedItemCulture>true</RespectAlreadyAssignedItemCulture>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
-    <WarningsNotAsErrors>NU1903</WarningsNotAsErrors>
   </PropertyGroup>
 
 	<PropertyGroup Condition=" '$(Platform)' == 'Cross' ">
