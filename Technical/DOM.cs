@@ -500,10 +500,14 @@ public class DOM : Indicator
 
 	protected override void OnDispose()
 	{
-		_asks?.Clear();
-		_bids?.Clear();
-		_depthChangeBaseline.Clear();
-		_depthChanges.Clear();
+		// The data thread may be inside a depth batch: the indicator is unsubscribed only after this method returns
+		lock (_locker)
+		{
+			_asks?.Clear();
+			_bids?.Clear();
+			_depthChangeBaseline.Clear();
+			_depthChanges.Clear();
+		}
 	}
 	
 	protected override void OnCalculate(int bar, decimal value)
@@ -957,6 +961,10 @@ public class DOM : Indicator
 
 		lock (_locker)
 		{
+			// A batch already on its way when the indicator was removed: the instrument may be detached by now
+			if (IsDisposed)
+				return;
+
 			foreach (var depth in depths)
 			{
 				ProcessMarketDepthChange(depth);
@@ -971,7 +979,12 @@ public class DOM : Indicator
 	protected override void MarketDepthChanged(MarketDataArg depth)
 	{
 		lock (_locker)
+		{
+			if (IsDisposed)
+				return;
+
 			ProcessMarketDepthChange(depth);
+		}
 
 		RedrawChart(_emptyRedrawArg);
 	}
