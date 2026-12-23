@@ -2,4 +2,11 @@
 	<!-- Stops the Directory.Build.targets lookup here: this repository is built as the submodule OFT\external\Indicators
 	     (PLAT-4989), and without this file MSBuild would keep walking up and import OFT\Directory.Build.targets into
 	     these projects. Directory.Build.props already stops at the file next to this one. -->
+
+	<!-- A security advisory published for a package we already use must not stop the build: under TreatWarningsAsErrors a new
+	     advisory failed every build overnight without a change in the code. Low and moderate ones (NU1901, NU1902) stay visible as
+	     warnings; high (NU1903) and critical (NU1904) are errors and are fixed by updating the package, not by an exception here. -->
+	<PropertyGroup>
+		<WarningsNotAsErrors>$(WarningsNotAsErrors);NU1901;NU1902</WarningsNotAsErrors>
+	</PropertyGroup>
 </Project>

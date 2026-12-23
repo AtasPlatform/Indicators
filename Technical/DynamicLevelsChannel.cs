@@ -4,7 +4,7 @@ namespace ATAS.Indicators.Technical
     using System.Collections.Generic;
     using System.ComponentModel;
     using System.ComponentModel.DataAnnotations;
-    using System.Linq;
+    using System.Runtime.InteropServices;
 
     using OFT.Attributes;
     using OFT.Localization;
@@ -18,21 +18,68 @@ namespace ATAS.Indicators.Technical
     {
         #region Nested types
 
-        private class VolumeInfo
+        /// <summary>A price level of one closed candle.</summary>
+        private readonly record struct Level(decimal Price, decimal Volume, decimal Delta);
+
+        /// <summary>A price level of the whole period; <see cref="Candles"/> is the number of candles that have it.</summary>
+        private record struct LevelTotal(decimal Volume, decimal Delta, int Candles);
+
+        /// <summary>Tells whether a candle changed since its levels were read: every trade changes its volume.</summary>
+        private readonly record struct CandleState(decimal High, decimal Low, decimal Volume, decimal Bid, decimal Ask);
+
+        /// <summary>Finds the level with the largest score of a calculation mode, of equal ones with the larger volume.</summary>
+        private struct PocSearch(CalculationMode mode)
         {
-            #region Properties
+            #region Fields
 
-            public decimal Price { get; set; }
+            private decimal _volume;
 
-            public int Bar { get; set; }
+            #endregion
 
-            public decimal Volume { get; set; }
+            #region Auto properties
 
-            public decimal Bid { get; set; }
+            public decimal Price { get; private set; }
 
-            public decimal Ask { get; set; }
+            public decimal Score { get; private set; } = decimal.MinValue;
 
-            public int Time { get; set; }
+            /// <summary>Several levels are equal.</summary>
+            public bool IsShared { get; private set; }
+
+            #endregion
+
+            #region Public methods
+
+            public void Add(decimal price, LevelTotal level)
+            {
+                var score = GetScore(level);
+
+                if (score > Score || score == Score && level.Volume > _volume)
+                {
+                    Price = price;
+                    Score = score;
+                    _volume = level.Volume;
+                    IsShared = false;
+                }
+                else if (score == Score && level.Volume == _volume)
+                    IsShared = true;
+            }
+
+            public readonly bool IsBest(LevelTotal level) => level.Volume == _volume && GetScore(level) == Score;
+
+            #endregion
+
+            #region Private methods
+
+            private readonly decimal GetScore(LevelTotal level)
+            {
+                return mode switch
+                {
+                    CalculationMode.PosDelta => level.Delta,
+                    CalculationMode.NegDelta => -level.Delta,
+                    CalculationMode.Delta => Math.Abs(level.Delta),
+                    _ => level.Volume
+                };
+            }
 
             #endregion
         }
@@ -106,9 +153,14 @@ namespace ATAS.Indicators.Technical
             DescriptionKey = Strings.VAHLineSettingsDescription
         };
 
-        private readonly List<VolumeInfo> _priceInfo = new();
+        // The levels of every candle of the period, the oldest first, and their sums by price.
+        private readonly Queue<List<Level>> _candleLevels = new();
+        private readonly Dictionary<decimal, LevelTotal> _profile = new();
+        private readonly PriceVolumeInfo _levelBuffer = new();
+
         private readonly List<Signal> _signals = new();
-        private readonly Dictionary<decimal, decimal> _volumeByPrice = new();
+        // The signals before the bar they were last calculated for, to calculate that bar again.
+        private readonly List<Signal> _previousSignals = new();
 
         #endregion
 
@@ -116,9 +168,11 @@ namespace ATAS.Indicators.Technical
         private CalculationMode _calculationMode;
         private int _days;
         private int _lastBar;
+        private CandleState _lastCandle;
+        private int _signalsBar;
+        private bool _canRepeatSignals;
         private decimal _lastVah;
         private decimal _lastVal;
-        private decimal _lastVol;
         private decimal _maxPrice;
         private int _lastAlertBar;
         private decimal _lastApproximateLevel;
@@ -130,7 +184,6 @@ namespace ATAS.Indicators.Technical
         private int _period;
         private int _targetBar;
         private decimal _tickSize;
-        private List<VolumeInfo> _volumeGroup = new();
 
         #endregion
 
@@ -269,13 +322,18 @@ namespace ATAS.Indicators.Technical
                 DataSeries.ForEach(x => x.Clear());
                 _lastVah = 0;
                 _lastVal = 0;
-                _lastVol = 0;
                 _tickSize = InstrumentInfo.TickSize;
-                _priceInfo.Clear();
+                _lastBar = -1;
+                _maxPrice = 0;
+                _candleLevels.Clear();
+                _profile.Clear();
                 _upSeries.SetPointOfEndLine(_period - 1);
                 _downSeries.SetPointOfEndLine(_period - 1);
                 _pocSeries.SetPointOfEndLine(_period - 1);
                 _signals.Clear();
+                _previousSignals.Clear();
+                _signalsBar = 0;
+                _canRepeatSignals = false;
 
                 _lastPocAlert = 0;
                 _lastValAlert = 0;
@@ -317,147 +375,26 @@ namespace ATAS.Indicators.Technical
                 return;
 
             var candle = GetCandle(bar - 1);
+            var candleState = new CandleState(candle.High, candle.Low, candle.Volume, candle.Bid, candle.Ask);
 
-            if (bar == _lastBar)
-                _priceInfo.RemoveAll(x => x.Bar == bar);
-
-            for (var i = candle.Low; i <= candle.High; i += _tickSize)
+            // The bar is calculated from the closed candles before it: a tick of the bar itself changes nothing.
+            if (bar != _lastBar || candleState != _lastCandle)
             {
-                var priceInfo = candle.GetPriceVolumeInfo(i);
+                UpdateProfile(bar);
 
-                if (priceInfo != null)
+                if (bar >= _period)
                 {
-                    _priceInfo.Add(new VolumeInfo
-                    {
-                        Price = i,
-                        Volume = priceInfo.Volume,
-                        Bar = bar,
-                        Ask = priceInfo.Ask,
-                        Bid = priceInfo.Bid,
-                        Time = priceInfo.Time
-                    });
-                }
-            }
+                    CalculateLevels(bar);
 
-            _lastBar = bar;
-
-            if (bar < _period)
-                return;
-
-            _priceInfo.RemoveAll(x => x.Bar == bar - Period);
-
-            _volumeGroup = _priceInfo
-                .GroupBy(x => x.Price)
-                .Select(p => new VolumeInfo
-                {
-                    Price = p.First().Price,
-                    Volume = p.Sum(v => v.Volume),
-                    Time = p.Sum(t => t.Time),
-                    Ask = p.Sum(a => a.Ask),
-                    Bid = p.Sum(b => b.Bid)
-                })
-                .OrderByDescending(x => x.Volume)
-                .ToList();
-
-            var maxPriceInfo = _volumeGroup
-                .FirstOrDefault();
-
-            if (maxPriceInfo != null)
-                _maxPrice = maxPriceInfo.Price;
-
-            VolumeInfo pocValue;
-
-            switch (_calculationMode)
-            {
-#pragma warning disable CS0612
-                case CalculationMode.Time:
-#pragma warning restore CS0612
-                case CalculationMode.Volume:
-                    _pocSeries[bar] = _maxPrice;
-                    break;
-                case CalculationMode.PosDelta:
-                    pocValue = _volumeGroup
-                        .OrderByDescending(x => x.Ask - x.Bid)
-                        .FirstOrDefault();
-
-                    if (pocValue != null && pocValue.Ask - pocValue.Bid > 0)
-                        _pocSeries[bar] = pocValue.Price;
-                    break;
-                case CalculationMode.NegDelta:
-                    pocValue = _volumeGroup
-                        .OrderBy(x => x.Ask - x.Bid)
-                        .FirstOrDefault();
-
-                    if (pocValue != null && pocValue.Ask - pocValue.Bid < 0)
-                        _pocSeries[bar] = pocValue.Price;
-                    break;
-                case CalculationMode.Delta:
-                    pocValue = _volumeGroup
-                        .OrderByDescending(x => Math.Abs(x.Ask - x.Bid))
-                        .FirstOrDefault();
-
-                    if (pocValue != null)
-                        _pocSeries[bar] = pocValue.Price;
-                    break;
-            }
-
-            GetArea();
-
-            _areaSeries[bar] = new RangeValue
-            { Lower = _lastVal, Upper = _lastVah };
-            _upSeries[bar] = _lastVah;
-            _downSeries[bar] = _lastVal;
-
-            if (candle.High > _upSeries[bar] && candle.Low <= _upSeries[bar]
-                ||
-                candle.Low < _downSeries[bar] && candle.High >= _downSeries[bar])
-            {
-                var signal = new Signal
-                {
-                    Direction = Math.Abs(candle.High - _upSeries[bar]) < Math.Abs(candle.Low - _downSeries[bar])
-                        ? TradeDirection.Buy
-                        : TradeDirection.Sell
-                };
-
-                signal.Price = signal.Direction == TradeDirection.Buy
-                    ? _upSeries[bar]
-                    : _downSeries[bar];
-
-                signal.PocTicks = Math.Abs(signal.Price - _pocSeries[bar]) / _tickSize;
-
-                _signals.Add(signal);
-            }
-
-            if (candle.High > _upSeries[bar])
-                _signals.RemoveAll(x => x.Direction == TradeDirection.Sell);
-
-            if (candle.Low < _downSeries[bar])
-                _signals.RemoveAll(x => x.Direction == TradeDirection.Buy);
-
-            for (var i = _signals.Count - 1; i >= 0; i--)
-            {
-                var signal = _signals[i];
-
-                if (signal.Direction == TradeDirection.Buy)
-                {
-                    if (Math.Abs(candle.High - _upSeries[bar]) / _tickSize >= signal.PocTicks && _buySeries[bar] == 0)
-                    {
-                        _buySeries[bar] = candle.Low - _tickSize * 2;
-                        _signals.RemoveAt(i);
-                    }
+                    if (PrepareSignals(bar))
+                        CalculateSignals(bar, candle);
                 }
 
-                if (signal.Direction == TradeDirection.Sell)
-                {
-                    if (Math.Abs(_downSeries[bar] - candle.Low) / _tickSize >= signal.PocTicks && _sellSeries[bar] == 0)
-                    {
-                        _sellSeries[bar] = candle.High + _tickSize * 2;
-                        _signals.RemoveAt(i);
-                    }
-                }
+                _lastBar = bar;
+                _lastCandle = candleState;
             }
 
-            if (bar != CurrentBar - 1)
+            if (bar < _period || bar != CurrentBar - 1)
                 return;
 
             var currentPocPrice = _pocSeries[bar];
@@ -525,21 +462,245 @@ namespace ATAS.Indicators.Technical
 
         #region Private methods
 
-        private void GetArea()
+        /// <summary>Makes the profile that of the <see cref="Period"/> closed candles before <paramref name="bar"/>.</summary>
+        private void UpdateProfile(int bar)
         {
-            var totalVolume = _volumeGroup.Sum(x => x.Volume);
+            var isNextBar = bar == _lastBar + 1;
 
-            if (totalVolume == _lastVol || totalVolume == 0)
+            // An exception below leaves the profile incomplete: the next call builds it anew.
+            _lastBar = -1;
+
+            if (isNextBar)
+            {
+                AddCandle(GetCandle(bar - 1));
                 return;
+            }
 
-            _volumeByPrice.Clear();
-            foreach (var level in _volumeGroup)
-                _volumeByPrice.Add(level.Price, level.Volume);
+            // The first bar, a changed candle, or a bar calculated again after the chart removed the last one.
+            _candleLevels.Clear();
+            _profile.Clear();
 
+            for (var i = Math.Max(Math.Max(1, _targetBar), bar - _period + 1); i <= bar; i++)
+                AddCandle(GetCandle(i - 1));
+        }
+
+        private void AddCandle(IndicatorCandle candle)
+        {
+            List<Level> levels = null;
+
+            while (_candleLevels.Count >= _period)
+            {
+                levels = _candleLevels.Dequeue();
+                RemoveLevels(levels);
+            }
+
+            levels ??= new List<Level>();
+            levels.Clear();
+
+            var low = candle.Low;
+            var high = candle.High;
+
+            // In the order of the price.
+            foreach (var info in candle.GetAllPriceLevels(_levelBuffer) ?? [])
+            {
+                if (info.Price < low || info.Price > high)
+                    continue;
+
+                var level = new Level(info.Price, info.Volume, info.Ask - info.Bid);
+                levels.Add(level);
+
+                ref var total = ref CollectionsMarshal.GetValueRefOrAddDefault(_profile, level.Price, out _);
+                total.Volume += level.Volume;
+                total.Delta += level.Delta;
+                total.Candles++;
+            }
+
+            _candleLevels.Enqueue(levels);
+        }
+
+        private void RemoveLevels(List<Level> levels)
+        {
+            foreach (var level in levels)
+            {
+                ref var total = ref CollectionsMarshal.GetValueRefOrNullRef(_profile, level.Price);
+
+                if (--total.Candles == 0)
+                {
+                    _profile.Remove(level.Price);
+                    continue;
+                }
+
+                total.Volume -= level.Volume;
+                total.Delta -= level.Delta;
+            }
+        }
+
+        private void CalculateLevels(int bar)
+        {
+            _pocSeries[bar] = CalculateProfile();
+            _areaSeries[bar] = new RangeValue
+            { Lower = _lastVal, Upper = _lastVah };
+            _upSeries[bar] = _lastVah;
+            _downSeries[bar] = _lastVal;
+        }
+
+        /// <summary>
+        /// Brings the signals to the state before <paramref name="bar"/>; false when the bar already has its signals
+        /// and that state is not known any more.
+        /// </summary>
+        private bool PrepareSignals(int bar)
+        {
+            if (bar > _signalsBar)
+            {
+                _previousSignals.Clear();
+                _previousSignals.AddRange(_signals);
+                _signalsBar = bar;
+                _canRepeatSignals = true;
+                return true;
+            }
+
+            if (_canRepeatSignals)
+            {
+                _signals.Clear();
+                _signals.AddRange(_previousSignals);
+            }
+
+            if (bar == _signalsBar)
+                return _canRepeatSignals;
+
+            // The chart removed its last bar.
+            _signalsBar = bar;
+            _canRepeatSignals = false;
+            return false;
+        }
+
+        private void CalculateSignals(int bar, IndicatorCandle candle)
+        {
+            var buy = 0m;
+            var sell = 0m;
+
+            if (candle.High > _lastVah && candle.Low <= _lastVah
+                ||
+                candle.Low < _lastVal && candle.High >= _lastVal)
+            {
+                var signal = new Signal
+                {
+                    Direction = Math.Abs(candle.High - _lastVah) < Math.Abs(candle.Low - _lastVal)
+                        ? TradeDirection.Buy
+                        : TradeDirection.Sell
+                };
+
+                signal.Price = signal.Direction == TradeDirection.Buy
+                    ? _lastVah
+                    : _lastVal;
+
+                signal.PocTicks = Math.Abs(signal.Price - _pocSeries[bar]) / _tickSize;
+
+                _signals.Add(signal);
+            }
+
+            if (candle.High > _lastVah)
+                _signals.RemoveAll(x => x.Direction == TradeDirection.Sell);
+
+            if (candle.Low < _lastVal)
+                _signals.RemoveAll(x => x.Direction == TradeDirection.Buy);
+
+            for (var i = _signals.Count - 1; i >= 0; i--)
+            {
+                var signal = _signals[i];
+
+                if (signal.Direction == TradeDirection.Buy)
+                {
+                    if (Math.Abs(candle.High - _lastVah) / _tickSize >= signal.PocTicks && buy == 0)
+                    {
+                        buy = candle.Low - _tickSize * 2;
+                        _signals.RemoveAt(i);
+                    }
+                }
+
+                if (signal.Direction == TradeDirection.Sell)
+                {
+                    if (Math.Abs(_lastVal - candle.Low) / _tickSize >= signal.PocTicks && sell == 0)
+                    {
+                        sell = candle.High + _tickSize * 2;
+                        _signals.RemoveAt(i);
+                    }
+                }
+            }
+
+            // The cell of a calculated bar is written even without a signal: it may have one of an earlier calculation.
+            if (buy != 0 || bar < _buySeries.Count)
+                _buySeries[bar] = buy;
+
+            if (sell != 0 || bar < _sellSeries.Count)
+                _sellSeries[bar] = sell;
+        }
+
+        /// <summary>Calculates the value area of the profile and returns the POC of the calculation mode, 0 when there is none.</summary>
+        private decimal CalculateProfile()
+        {
+            // The setting may be changed from another thread.
+            var mode = _calculationMode;
+            var isDeltaMode = mode is CalculationMode.PosDelta or CalculationMode.NegDelta or CalculationMode.Delta;
+
+            if (_profile.Count != 0)
+            {
+                var volumePoc = new PocSearch(CalculationMode.Volume);
+                var deltaPoc = new PocSearch(mode);
+                var totalVolume = 0m;
+                var high = decimal.MinValue;
+                var low = decimal.MaxValue;
+
+                foreach (var (price, level) in _profile)
+                {
+                    totalVolume += level.Volume;
+
+                    if (price > high)
+                        high = price;
+
+                    if (price < low)
+                        low = price;
+
+                    volumePoc.Add(price, level);
+
+                    if (isDeltaMode)
+                        deltaPoc.Add(price, level);
+                }
+
+                _maxPrice = GetPrice(volumePoc);
+
+                if (totalVolume != 0)
+                    CalculateArea(totalVolume, high, low);
+
+                if (isDeltaMode)
+                    return mode == CalculationMode.Delta || deltaPoc.Score > 0 ? GetPrice(deltaPoc) : 0;
+            }
+
+            return isDeltaMode ? 0 : _maxPrice;
+        }
+
+        /// <summary>Of several equal levels, the one that traded first in the period; within a candle, the lowest.</summary>
+        private decimal GetPrice(PocSearch poc)
+        {
+            if (poc.IsShared)
+            {
+                foreach (var levels in _candleLevels)
+                {
+                    foreach (var level in levels)
+                    {
+                        if (poc.IsBest(_profile[level.Price]))
+                            return level.Price;
+                    }
+                }
+            }
+
+            return poc.Price;
+        }
+
+        private void CalculateArea(decimal totalVolume, decimal high, decimal low)
+        {
             var vah = 0m;
             var val = 0m;
-            var high = _volumeGroup.Max(x => x.Price);
-            var low = _volumeGroup.Min(x => x.Price);
 
             if (high != 0 && low != 0)
             {
@@ -599,12 +760,11 @@ namespace ATAS.Indicators.Technical
                 }
             }
 
-            _lastVol = totalVolume;
             _lastVah = vah;
             _lastVal = val;
         }
 
-        private decimal VolumeAtPrice(decimal price) => _volumeByPrice.TryGetValue(price, out var volume) ? volume : 0;
+        private decimal VolumeAtPrice(decimal price) => _profile.TryGetValue(price, out var level) ? level.Volume : 0;
 
         #endregion
     }
