@@ -125,6 +125,10 @@ public class TapePattern : Indicator
 	private readonly List<TradeDirection> _directions = new();
 	private readonly PriceSelectionDataSeries _renderSeries = new("RenderSeries", "TapePrice");
 	private readonly BlockingCollection<object> _tradesQueue = new();
+
+	// The calculation, the queue thread and the history task share the series and the state of the current pattern.
+	// Dispose takes it too: the chart is detached right after, so a trade in progress has to be finished by then.
+	private readonly object _calculationSync = new();
 	private readonly SortedDictionary<decimal, int> _volumesBySize = new();
 
 	private readonly MinimizedVolumeString _minimizer = new() { Digits = 3 };
@@ -138,6 +142,7 @@ public class TapePattern : Indicator
 	private decimal _cumulativeVol;
 
 	private PriceSelectionValue _currentTick;
+	private Action _pendingAlert;
 	private decimal _delta;
 	private DateTime _firstTime;
 	private bool _fixedSizes;
@@ -604,13 +609,21 @@ public class TapePattern : Indicator
 
 	protected override void OnDispose()
 	{
-		_historyCts?.Cancel();
 		StopProcessQueueThread();
+
+		// The workers check their token under the lock, so none of them touches the chart from here on.
+		lock (_calculationSync)
+			_historyCts?.Cancel();
 	}
 
 	protected override void OnRecalculate()
 	{
-		_historyCts?.Cancel();
+		// The series are cleared right after this call, before the first bar is calculated: no trade may be processed meanwhile.
+		lock (_calculationSync)
+		{
+			_historyCts?.Cancel();
+			_historyCalculated = false;
+		}
 
 		while (_tradesQueue.TryTake(out _))
 		{
@@ -634,14 +647,17 @@ public class TapePattern : Indicator
 
 		if (bar == 0)
 		{
-			_historyCalculated = false;
-			_renderSeries.Clear();
-			_volumesBySize.Clear();
-			_delta = 0;
-			_minPrice = _maxPrice = 0;
-			_cumulativeVol = 0;
-			_count = 0;
-			SetClusterColors();
+			lock (_calculationSync)
+			{
+				_historyCalculated = false;
+				_renderSeries.Clear();
+				_volumesBySize.Clear();
+				_delta = 0;
+				_minPrice = _maxPrice = 0;
+				_cumulativeVol = 0;
+				_count = 0;
+				SetClusterColors();
+			}
 
 			_lastSession = 0;
 
@@ -677,8 +693,14 @@ public class TapePattern : Indicator
 		}
 		else
 		{
-			lock (_renderSeries[bar].SyncRoot)
-				_lastTick = _renderSeries[bar].ToList();
+			// The indexer of the series adds the missing bars to a plain list, so it needs the lock as well.
+			lock (_calculationSync)
+			{
+				var values = _renderSeries[bar];
+
+				lock (values.SyncRoot)
+					_lastTick = values.ToList();
+			}
 		}
 	}
 
@@ -690,9 +712,18 @@ public class TapePattern : Indicator
 		{
 			var trades = cumulativeTrades.ToList();
 
-			_historyCts?.Dispose();
-			_historyCts = new CancellationTokenSource();
-			var token = _historyCts.Token;
+			CancellationToken token;
+
+			lock (_calculationSync)
+			{
+				// The answer may come while the indicator is being disposed.
+				if (IsDisposed)
+					return;
+
+				_historyCts?.Dispose();
+				_historyCts = new CancellationTokenSource();
+				token = _historyCts.Token;
+			}
 
 			Task.Run(() =>
 			{
@@ -709,9 +740,8 @@ public class TapePattern : Indicator
 
 	protected override void OnCumulativeTrade(CumulativeTrade trade)
 	{
-		var totalBars = ChartInfo.PriceChartContainer.TotalBars;
-
-		if (totalBars < 0)
+		// null when the indicator was disposed while the trade was on its way
+		if (ChartInfo is not { } chart || chart.PriceChartContainer.TotalBars < 0)
 			return;
 
 		if (!_useCumulativeTrades)
@@ -723,9 +753,8 @@ public class TapePattern : Indicator
 
 	protected override void OnUpdateCumulativeTrade(CumulativeTrade trade)
 	{
-		var totalBars = ChartInfo.PriceChartContainer.TotalBars;
-
-		if (totalBars < 0)
+		// null when the indicator was disposed while the trade was on its way
+		if (ChartInfo is not { } chart || chart.PriceChartContainer.TotalBars < 0)
 			return;
 
 		if (!_useCumulativeTrades)
@@ -736,9 +765,8 @@ public class TapePattern : Indicator
 
 	protected override void OnNewTrade(MarketDataArg trade)
 	{
-		var totalBars = ChartInfo.PriceChartContainer.TotalBars;
-
-		if (totalBars < 0)
+		// null when the indicator was disposed while the trade was on its way
+		if (ChartInfo is not { } chart || chart.PriceChartContainer.TotalBars < 0)
 			return;
 
 		if (_useCumulativeTrades)
@@ -806,27 +834,26 @@ public class TapePattern : Indicator
 					continue;
 				}
 
-				if (_tradesQueue.TryTake(out var item, 200, token))
+				if (!_tradesQueue.TryTake(out var item, 200, token))
+					continue;
+
+				Action alert;
+
+				lock (_calculationSync)
 				{
-                    var isUpdate = false;
+					if (token.IsCancellationRequested)
+						break;
 
-                    switch (item)
-					{
-						case CumTradeExtended cTadeExt:
-							if (_lastRenderedTradeExt != null)
-								isUpdate = _lastRenderedTradeExt.Owner.IsEqual(cTadeExt.Owner);
+					// A recalculation started after the trade was taken: it drops the queue, and so this trade.
+					if (!_historyCalculated)
+						continue;
 
-							ProcessCumulativeTickExtended(cTadeExt, CurrentBar - 1, isUpdate);
-
-                            break;
-						case MarketDataArg mdArg:
-							ProcessTickTrade(mdArg);
-
-							break;
-						default:
-							throw new ArgumentOutOfRangeException(nameof(item), item, null);
-					}
+					ProcessTrade(item);
+					alert = TakePendingAlert();
 				}
+
+				// Outside the lock: the receivers are not ours, and Dispose waits for the lock on the UI thread.
+				alert?.Invoke();
 			}
 			catch (OperationCanceledException)
 			{
@@ -837,6 +864,33 @@ public class TapePattern : Indicator
 				this.LogError("Trades processing error.", e);
 			}
 		}
+	}
+
+	private void ProcessTrade(object item)
+	{
+		switch (item)
+		{
+			case CumTradeExtended trade:
+				var isUpdate = _lastRenderedTradeExt != null && _lastRenderedTradeExt.Owner.IsEqual(trade.Owner);
+
+				ProcessCumulativeTickExtended(trade, CurrentBar - 1, isUpdate);
+				break;
+
+			case MarketDataArg trade:
+				ProcessTickTrade(trade);
+				break;
+
+			default:
+				throw new ArgumentOutOfRangeException(nameof(item), item, null);
+		}
+	}
+
+	private Action TakePendingAlert()
+	{
+		var alert = _pendingAlert;
+		_pendingAlert = null;
+
+		return alert;
 	}
 
 	private void ProcessTickTrade(MarketDataArg trade)
@@ -1044,7 +1098,7 @@ public class TapePattern : Indicator
 					: _delta < 0
 						? _sellColor
 						: _betweenColor;
-				AddAlert(AlertFile, InstrumentInfo.Instrument, $"{price} {direction.GetDisplayName()}", bgColor, CrossColorExtensions.FromRgb(0, 0, 0));
+				SetPendingAlert(price, direction, bgColor);
 			}
 		}
 
@@ -1055,6 +1109,13 @@ public class TapePattern : Indicator
         };
 
         SetCurrentTickTooltipHead(_delta, _cumulativeVol, _firstTime, printList);
+	}
+
+	private void SetPendingAlert(decimal price, TradeDirection direction, CrossColor color)
+	{
+		var instrument = InstrumentInfo.Instrument;
+
+		_pendingAlert = () => AddAlert(AlertFile, instrument, $"{price} {direction.GetDisplayName()}", color, CrossColorExtensions.FromRgb(0, 0, 0));
 	}
 
 	private void ClearValues()
@@ -1073,42 +1134,52 @@ public class TapePattern : Indicator
 
 		foreach (var trade in trades.OrderBy(x => x.Time))
 		{
-			if (token.IsCancellationRequested)
-				return;
-
-			var time = trade.Time;
-
-			for (var i = searchFrom; i <= ChartInfo.PriceChartContainer.TotalBars; i++)
+			// Per trade, not for the whole history: the calculation and Dispose wait for one trade at most.
+			lock (_calculationSync)
 			{
-				var candle = GetCandle(i);
+				if (token.IsCancellationRequested)
+					return;
 
-				if (candle.LastTime < time)
-					continue;
-
-				if (candle.Time > time)
-					break;
-
-				searchFrom = i;
-
-				if (_useCumulativeTrades)
-				{
-					var cumTradeExt = GetCumTradeExtended(trade);
-					ProcessCumulativeTickExtended(cumTradeExt, i, false);
-                }
-				else
-				{
-					foreach (var tick in trade.Ticks)
-						ProcessTick(InstrumentInfo.ToChartTime(tick.Time), tick.Price, tick.Volume, tick.Direction, i);
-				}
-
-				break;
+				ProcessHistoryTrade(trade, ref searchFrom);
 			}
 		}
 
-		if (!token.IsCancellationRequested)
+		lock (_calculationSync)
 		{
+			if (token.IsCancellationRequested)
+				return;
+
 			_historyCalculated = true;
-			RedrawChart();
+		}
+
+		RedrawChart();
+	}
+
+	private void ProcessHistoryTrade(CumulativeTrade trade, ref int searchFrom)
+	{
+		var time = trade.Time;
+
+		for (var i = searchFrom; i <= ChartInfo.PriceChartContainer.TotalBars; i++)
+		{
+			var candle = GetCandle(i);
+
+			if (candle.LastTime < time)
+				continue;
+
+			if (candle.Time > time)
+				break;
+
+			searchFrom = i;
+
+			if (_useCumulativeTrades)
+				ProcessCumulativeTickExtended(GetCumTradeExtended(trade), i, false);
+			else
+			{
+				foreach (var tick in trade.Ticks)
+					ProcessTick(InstrumentInfo.ToChartTime(tick.Time), tick.Price, tick.Volume, tick.Direction, i);
+			}
+
+			break;
 		}
 	}
 
@@ -1297,7 +1368,7 @@ public class TapePattern : Indicator
                 : _delta < 0
                     ? _sellColor
                     : _betweenColor;
-            AddAlert(AlertFile, InstrumentInfo.Instrument, $"{price} {direction.GetDisplayName()}", bgColor, CrossColorExtensions.FromRgb(0, 0, 0));
+            SetPendingAlert(price, direction, bgColor);
         }
     }
 
