@@ -286,10 +286,24 @@ namespace ATAS.Indicators.Technical
 			if (ChartInfo is null)
 				return;
 
-			if (CurrentBar < 0)
+			// The chart has no bars while its data is loading or reloading.
+			var lastBar = CurrentBar - 1;
+
+			if (lastBar < 0)
 				return;
 
-			var candle = GetCandle(CurrentBar - 1);
+			IndicatorCandle candle;
+
+			try
+			{
+				candle = GetCandle(lastBar);
+			}
+			catch (ArgumentOutOfRangeException)
+			{
+				// The candles were cleared on another thread between the bounds check and the read:
+				// skip this frame, the next one is drawn from the new data.
+				return;
+			}
 
 			var isBarTimerMode = TimeMode == Mode.TimeToEndOfCandle;
 
@@ -327,7 +341,7 @@ namespace ATAS.Indicators.Technical
 					case "RangeUS":
 					case "Renko":
 					case "ReversalX":
-						if (TryGetPriceBasedTicksToClose(CurrentBar - 1, candle, out var ticksToClose))
+						if (TryGetPriceBasedTicksToClose(lastBar, candle, out var ticksToClose))
 							renderText = $"{ticksToClose:0.##} ticks";
 						else
 							renderText = ChartInfo.ChartType == "ReversalX"
@@ -346,7 +360,7 @@ namespace ATAS.Indicators.Technical
 								rolledOver,
 								diff.TotalSeconds,
 								AlertBeforeSeconds,
-								CurrentBar - 1,
+								lastBar,
 								_lastBeforeAlert,
 								UseAlertBefore,
 								ShowAlertArea);
@@ -411,7 +425,7 @@ namespace ATAS.Indicators.Technical
 					break;
 			}
 
-			var drawAlertArea = ShowAlertArea && _lastBeforeAlert == CurrentBar - 1;
+			var drawAlertArea = ShowAlertArea && _lastBeforeAlert == lastBar;
 
 			var bgColor = drawAlertArea
 				? AreaBeforeColor
